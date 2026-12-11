@@ -52,8 +52,11 @@ export class ArcaneGate implements Dimension {
   update(ctx: FrameContext) {
     const { time, dt, state, sparks, pixelRatio, camZ, mouse } = ctx;
     const clock = state.clock;
-    this.group.visible = camZ > 0.05;
+    this.emitCrossing(ctx);
+    // every part of the gate fades with distance to the lens (see `gateFade`), so hiding it is invisible
+    this.group.visible = camZ > 0.01;
     if (!this.group.visible) return;
+    const gateFade = smooth(0.05, 3.2, camZ);
 
     // ── tilt: the whole sigil turns slightly toward the pointer, so layers separate in depth ──
     const k = smooth(0.8, 7, camZ) * (0.3 + 0.7 * smooth(2.5, 5.7, clock));
@@ -70,11 +73,11 @@ export class ArcaneGate implements Dimension {
     const swirl = smooth(1.4, 5.0, camZ);
     this.portal.update(time, state.portalOpen, state.expand, swirl, state.pulse, state.pulseAmp, state.gather);
     this.fractures.update(time, state.crack, state.portalOpen, state.expand, camZ, state.energy);
-    this.tunnel.update(time, state.portalOpen, camZ > 0.6);
+    this.tunnel.update(time, state.portalOpen, camZ > 0.45, state.arrive, state.warp);
     const haloI =
-      (smooth(1.8, 4.3, clock) * 0.7 + state.portalOpen * 0.6) * state.energy * state.introGlow * (1 + state.gather * 0.6);
+      (smooth(1.8, 4.3, clock) * 0.7 + state.portalOpen * 0.6) * state.energy * state.introGlow * (1 + state.gather * 0.6) * gateFade;
     this.halo.update(time, haloI);
-    this.embers.update(time, dt, 1 + state.spinAngle * 0.4, smooth(2.0, 4.6, clock), pixelRatio);
+    this.embers.update(time, dt, 1 + state.spinAngle * 0.4, smooth(2.0, 4.6, clock), pixelRatio, gateFade);
     const gimI = smooth(3.0, 4.8, clock) * 0.55 * state.energy * state.introGlow * smooth(1.2, 6, camZ);
     this.gimbals.update(dt, gimI, pixelRatio, (x, y, z) => {
       sparks.emit(x, y, z, rand(-0.3, 0.3), rand(-0.3, 0.3), rand(-0.2, 0.3), rand(0.6, 1.3), rand(1.2, 2.4));
@@ -115,6 +118,47 @@ export class ArcaneGate implements Dimension {
         );
       }
     }
+  }
+
+  private prevCross = 0;
+  private crossAcc = 0;
+  private shell = false;
+
+  /**
+   * Energy shed while the crossing runs: motes peel off the rings and are drawn into the portal.
+   * Symmetric — scrolling back runs the same emission in reverse.
+   */
+  private emitCrossing(ctx: FrameContext) {
+    const { state, sparks, dt } = ctx;
+    const u = state.cross;
+    const moving = Math.abs(u - this.prevCross) > 1e-5 && (state.phase === "crossing" || state.phase === "reverse");
+    this.prevCross = u;
+    if (!moving || state.motion < 0.5) return;
+    const w = smooth(0.02, 0.18, u) * (1 - smooth(0.44, 0.5, u));
+    this.crossAcc += dt * 85 * w;
+    while (this.crossAcc >= 1) {
+      this.crossAcc -= 1;
+      const rr = [0.665, 0.8, 0.9, 0.975, 0.52][Math.floor(Math.random() * 5)] * GATE_SCALE;
+      const a = Math.random() * Math.PI * 2;
+      const pull = rand(1.6, 3.4);
+      const swirl = rand(0.6, 1.8);
+      sparks.emit(
+        Math.cos(a) * rr, Math.sin(a) * rr, rand(0.1, 2.4),
+        -Math.cos(a) * pull - Math.sin(a) * swirl, -Math.sin(a) * pull + Math.cos(a) * swirl, -rand(0.8, 3.2),
+        rand(0.55, 1.1), rand(1.2, 2.6),
+      );
+    }
+    // one soft shell of light as the lens passes the portal plane
+    const crossing = u > 0.46 && u < 0.5;
+    if (crossing && !this.shell) {
+      this.shell = true;
+      for (let i = 0; i < 90; i++) {
+        const a = Math.random() * Math.PI * 2;
+        const rr = GATE_SCALE * PORTAL_RADIUS * rand(0.55, 1.0);
+        const sp = rand(1.5, 5);
+        sparks.emit(Math.cos(a) * rr, Math.sin(a) * rr, rand(-0.3, 0.3), Math.cos(a) * sp * 0.5, Math.sin(a) * sp * 0.5, -rand(1, 5), rand(0.7, 1.5), rand(1.4, 3.2));
+      }
+    } else if (!crossing && (u < 0.4 || u > 0.56)) this.shell = false;
   }
 
   /** World-space head of an element's drawing. */

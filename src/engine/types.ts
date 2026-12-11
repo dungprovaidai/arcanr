@@ -7,6 +7,8 @@ import type { SparkSystem } from "./SparkSystem";
  * pure function of smoothed progress. Dimensions only ever read them, which is
  * what keeps forward and backward scrolling perfectly symmetric.
  */
+export type JourneyPhase = "approach" | "crossing" | "arrival" | "reverse";
+
 export interface ExperienceState {
   // ── opening sequence ──
   clock: number; // drawing clock, seconds
@@ -23,8 +25,22 @@ export interface ExperienceState {
   introRoll: number;
   hint: number; // 0..1 availability of the scroll cue
   introDone: boolean;
-  // ── scroll driven (pure function of progress) ──
-  progress: number; // 0..1 spring-smoothed scroll progress
+  // ── journey state machine (see scroll.ts) ──
+  phase: JourneyPhase;
+  approach: number; // 0..1 spring-smoothed progress of the approach phase
+  cross: number; // 0..1 position on the cinematic crossing timeline (pure-function parameter)
+  arrive: number; // 0..1 how settled / silent the new dimension is
+  explore: number; // 0..1 user-driven drift inside the new dimension
+  arrivedTime: number; // seconds spent in the dimension (drives typography)
+  motion: number; // 1 = full cinematic motion, ~0.25 = reduced-motion preference
+  twist: number; // spatial twist during the crossing
+  ripple: number; // 0..1 radius of the dimensional shock ring leaving the viewer
+  rippleAmp: number;
+  fade: number; // 0..1 fade-through-black (reduced-motion crossing)
+  tension: number; // 0..1 anticipation as the activation threshold nears
+  cool: number; // 0..1 colour grade: warm gate → cool dimension
+  // ── scroll driven (pure function of the journey) ──
+  progress: number; // legacy 0..1 overall journey progress (debug / dev)
   camZ: number;
   spinAngle: number; // scroll-coupled extra rotation of the mandala layers
   expand: number; // portal disc scale
@@ -46,6 +62,8 @@ export interface FrameContext {
   /** Camera z after aspect fitting. */
   camZ: number;
   scrollVelocity: number;
+  /** Journey phase this frame. */
+  phase: JourneyPhase;
   /** Smoothed pointer in -1..1. */
   mouse: THREE.Vector2;
 }
@@ -55,5 +73,7 @@ export interface Dimension {
   readonly id: string;
   readonly group: THREE.Group;
   update(ctx: FrameContext): void;
+  /** Called once before the first frame so every shader / texture is already on the GPU. */
+  prewarm?(renderer: THREE.WebGLRenderer): void;
   dispose(): void;
 }

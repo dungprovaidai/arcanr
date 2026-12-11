@@ -1,6 +1,9 @@
+import { profile } from "./profile";
+
 /**
- * Copy for each dimension. Add a new entry here (and a matching Dimension in
- * src/dimensions) to extend the portfolio beyond the first threshold.
+ * Copy for each dimension. To extend the portfolio beyond the first threshold, add an entry here
+ * (content), a matching Dimension in src/dimensions (world) and register it in
+ * src/dimensions/registry.ts. The journey director already models "arrival" per chapter.
  */
 export interface Chapter {
   id: string;
@@ -12,11 +15,10 @@ export interface Chapter {
 
 export const chapters: Chapter[] = [
   {
-    id: "threshold",
-    index: "01 — The Threshold",
-    eyebrow: "You have crossed over",
-    title: ["Aurelian", "Vale"],
-    statement:
-      "Creative technologist. I shape light, motion and code into quiet worlds that feel a little like magic.",
+    id: "identity",
+    index: "01",
+    eyebrow: profile.eyebrow,
+    title: profile.name,
+    statement: profile.statement,
   },
 ];

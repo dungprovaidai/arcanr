@@ -17,7 +17,8 @@ body,
 }
 
 body {
-  overflow-x: hidden;
+  overflow: hidden;
+  overscroll-behavior: none;
   font-family: "Cormorant Garamond", "Cormorant", "Iowan Old Style", Georgia, serif;
 }
 
@@ -35,6 +36,7 @@ html::-webkit-scrollbar {
 }
 
 canvas.stage {
+  touch-action: none;
   position: fixed;
   inset: 0;
   width: 100%;
@@ -43,80 +45,78 @@ canvas.stage {
   background: #000;
 }
 
-/* ───────── Typography of the first dimension ───────── */
+/* ───────── Accessible copy / fallback typography ───────── */
 
-.chapter {
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.fallback {
+  min-height: 100vh;
   display: flex;
   flex-direction: column;
   align-items: center;
-  text-align: center;
-  padding: 0 1.5rem;
-  max-width: 62rem;
+  justify-content: center;
+  gap: 2.5rem;
+  padding: 2rem 1.5rem;
+  background: radial-gradient(ellipse at 50% 42%, #1b1208 0%, #070504 55%, #000 100%);
 }
-
-.eyebrow {
+.fallback-sigil {
+  width: min(52vmin, 26rem);
+  color: #e8a64e;
+  filter: drop-shadow(0 0 10px rgba(255, 140, 40, 0.35));
+  opacity: 0.85;
+}
+.fallback-spin {
+  transform-origin: center;
+  animation: spin 90s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fallback-spin {
+    animation: none;
+  }
+}
+.fallback-copy {
+  text-align: center;
+  max-width: 34rem;
+}
+.fallback-copy .eyebrow {
   font-family: "Jost", "Helvetica Neue", Arial, sans-serif;
   font-weight: 300;
-  font-size: clamp(0.62rem, 0.8vw, 0.78rem);
-  letter-spacing: 0.55em;
+  font-size: 0.72rem;
+  letter-spacing: 0.5em;
   text-transform: uppercase;
   color: #d9a35a;
-  opacity: 0;
-  margin: 0 0 2.2rem 0;
-  padding-left: 0.55em; /* optical centring for tracked text */
-  text-shadow: 0 0 18px rgba(255, 150, 40, 0.35);
+  margin: 0 0 1.4rem;
 }
-
-.rule {
-  width: min(12rem, 30vw);
-  height: 1px;
-  margin: 0 0 2.4rem 0;
-  background: linear-gradient(90deg, transparent, rgba(232, 166, 78, 0.9), transparent);
-  transform-origin: center;
-  opacity: 0;
-}
-
-.title {
+.fallback-copy .title {
   margin: 0;
   font-weight: 300;
-  font-size: clamp(3.2rem, 9.4vw, 9.6rem);
-  line-height: 0.98;
-  letter-spacing: 0.015em;
+  font-size: clamp(2.8rem, 9vw, 5.5rem);
+  line-height: 1;
   color: var(--ivory);
-  text-shadow: 0 0 60px rgba(255, 160, 60, 0.18), 0 0 2px rgba(255, 240, 210, 0.35);
 }
-
-.title .word {
-  display: inline-block;
-  white-space: nowrap;
-}
-
-.title .char {
-  display: inline-block;
-  opacity: 0;
-  will-change: transform, opacity, filter;
-}
-
-.title em {
+.fallback-copy .title em {
   font-style: italic;
-  font-weight: 300;
 }
-
-.statement {
-  margin: 2.6rem 0 0 0;
-  max-width: 34rem;
-  font-weight: 400;
-  font-size: clamp(1.05rem, 1.55vw, 1.5rem);
+.fallback-copy .statement {
+  margin: 1.8rem 0 0;
+  font-size: 1.2rem;
   line-height: 1.7;
-  letter-spacing: 0.02em;
   color: rgba(242, 233, 214, 0.72);
-}
-
-.statement .w {
-  display: inline-block;
-  opacity: 0;
-  will-change: transform, opacity, filter;
-  margin-right: 0.28em;
 }
 
 /* ───────── Scroll hint ───────── */

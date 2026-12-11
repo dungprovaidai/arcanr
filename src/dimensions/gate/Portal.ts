@@ -95,7 +95,7 @@ void main(){
   glow *= edge;
 
   // inner shadow: the throat of the portal gets darker toward the rim → depth
-  float shadow = 0.42 * exp(-max(-rd, 0.0) * 6.5) * step(rd, 0.0) * smoothstep(0.0, 0.35, uOpen);
+  float shadow = 0.62 * exp(-max(-rd, 0.0) * 6.5) * step(rd, 0.0) * smoothstep(0.0, 0.35, uOpen);
   gl_FragColor = vec4(glow, shadow);
 }
 `;

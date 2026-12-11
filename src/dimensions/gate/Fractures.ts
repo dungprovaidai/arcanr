@@ -125,9 +125,10 @@ export class Fractures {
     u.uOpen.value = open;
     // after the intro the fractures settle into a slow, living flicker
     const settled = Math.min(1, Math.max(0, (crack - 0.9) * 10));
-    u.uAlpha.value = (1 - 0.62 * settled) * energy;
+    const near = Math.min(1, Math.max(0, (camZ - 1.0) / 3.0));
+    u.uAlpha.value = (1 - 0.62 * settled) * energy * near * near * (3 - 2 * near);
     this.mesh.scale.setScalar(GATE_SCALE * PORTAL_RADIUS * K * expand);
-    this.mesh.visible = crack > 0.003 && camZ > 2.2;
+    this.mesh.visible = crack > 0.003 && camZ > 1.0;
   }
 
   dispose() {

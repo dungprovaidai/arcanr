@@ -59,6 +59,8 @@ uniform float uGlobal;
 uniform float uPulse;
 uniform float uPulseAmp;
 uniform float uInnerMask;
+uniform float uFlow;
+uniform float uCharge;
 uniform int uNR;
 uniform int uNP;
 uniform int uNT;
@@ -218,8 +220,8 @@ void main(){
     float flow = mix(1.0, 0.8 + 0.2 * sin(s * TAU * 4.0 - uTime * B.w + A.x * 10.0), st);
     // energy pulses circulate the finished ring: a bright head and a long tail
     float dir = mod(floor(A.x * 977.0), 2.0) * 2.0 - 1.0;
-    float ph = fract(s * 1.0 - dir * uTime * (0.045 + A.x * 0.03) + A.x * 7.0);
-    float trav = pow(ph, 9.0) * st * (B.x > 0.0 ? 0.0 : 1.0);
+    float ph = fract(s * 1.0 - dir * uFlow * (0.045 + A.x * 0.03) + A.x * 7.0);
+    float trav = pow(ph, 9.0) * st * (B.x > 0.0 ? 0.0 : 1.0) * (1.0 + uCharge * 0.8);
     shade(col, d, A.y, px, heat + trav * 0.9, B.z * vis * flow * (1.0 + trav * 1.7), 1.0);
   }
 
@@ -256,7 +258,10 @@ void main(){
       float sp = (kf + h) / n;
       float heat = exp(-max(pr - sp, 0.0) * 10.0) * (1.0 - st);
       float flow = mix(1.0, 0.78 + 0.22 * sin(sp * TAU * 3.0 - uTime * 1.2), ft);
-      shade(col, d, A.y, px, heat, B.w * flow, 1.0);
+      float pdir = mod(floor(A.x * 613.0 + B.x), 2.0) * 2.0 - 1.0;
+      float pph = fract(sp * (n > 4.5 ? 1.0 : 2.0) - pdir * uFlow * 0.06 + A.z * 0.37);
+      float ptrav = pow(pph, 12.0) * ft * (1.0 + uCharge);
+      shade(col, d, A.y, px, heat + ptrav * 0.8, B.w * flow * (1.0 + ptrav * 1.6), 1.0);
     }
   }
 
@@ -292,7 +297,9 @@ void main(){
       float vis = e >= 1.0 ? 1.0 : 1.0 - smoothstep(e - ee, e, t);
       float heat = exp(-max(e - t, 0.0) * 12.0) * (1.0 - st);
       float flow = mix(1.0, 0.8 + 0.2 * sin(kf * 1.7 + t * TAU - uTime * 1.1), st);
-      shade(col, d, B.z, px, heat, B.w * vis * flow, 1.0);
+      float rph = fract((kf + t) / n * 3.0 - uFlow * 0.05);
+      float rtrav = pow(rph, 10.0) * st * (1.0 + uCharge);
+      shade(col, d, B.z, px, heat + rtrav * 0.7, B.w * vis * flow * (1.0 + rtrav * 1.4), 1.0);
     }
   }
 
@@ -372,6 +379,7 @@ export class MandalaLayer {
   readonly cfg: LayerCfg;
   private readonly material: THREE.ShaderMaterial;
   private base: number;
+  private flow = 0;
   private readonly firstStart: number;
 
   constructor(cfg: LayerCfg) {
@@ -393,6 +401,8 @@ export class MandalaLayer {
         uGlobal: { value: 1 },
         uPulse: { value: -1 },
         uPulseAmp: { value: 0 },
+        uFlow: { value: 0 },
+        uCharge: { value: 0 },
         uInnerMask: { value: cfg.innerMask },
         uNR: { value: rings.length },
         uNP: { value: polys.length },
@@ -440,10 +450,17 @@ export class MandalaLayer {
     const u = this.material.uniforms;
     u.uClock.value = state.clock;
     u.uTime.value = time;
-    u.uGlobal.value = 0.8 * state.energy * state.introGlow * (1 + 0.45 * state.gather);
+    // energy circulates faster as the crossing builds
+    this.flow += dt * (1 + 4.5 * state.tension + 5 * Math.min(1, state.cross * 3) * (1 - Math.min(1, Math.max(0, (state.cross - 0.5) * 4))));
+    u.uFlow.value = this.flow;
+    u.uCharge.value = state.tension * 0.7 + Math.min(1, state.cross * 2.5);
+    // a layer dissolves as the camera closes on it, so passing through never pops
+    const near = Math.min(1, Math.max(0, (camZ - this.cfg.z) / 3.4));
+    const fadeNear = near * near * (3 - 2 * near);
+    u.uGlobal.value = 0.8 * state.energy * state.introGlow * (1 + 0.45 * state.gather) * fadeNear * (1.0 - 0.62 * Math.min(1, Math.max(0, (state.cross - 0.1) / 0.3)));
     u.uPulse.value = state.pulse;
     u.uPulseAmp.value = state.pulseAmp;
-    this.mesh.visible = state.clock > this.firstStart - 0.2 && camZ > this.cfg.z + 0.02;
+    this.mesh.visible = state.clock > this.firstStart - 0.2 && camZ > this.cfg.z + 0.005;
     this.mesh.updateMatrixWorld();
   }
 

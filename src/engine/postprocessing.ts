@@ -16,6 +16,12 @@ const FinalShader = {
     uLens: { value: 0 },
     uShockR: { value: 0 },
     uShockAmp: { value: 0 },
+    uTwist: { value: 0 },
+    uRipR: { value: 0 },
+    uRipAmp: { value: 0 },
+    uCool: { value: 0 },
+    uFade: { value: 0 },
+    uCalm: { value: 0 },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -33,6 +39,12 @@ const FinalShader = {
     uniform float uLens;
     uniform float uShockR;
     uniform float uShockAmp;
+    uniform float uTwist;
+    uniform float uRipR;
+    uniform float uRipAmp;
+    uniform float uCool;
+    uniform float uFade;
+    uniform float uCalm;
     varying vec2 vUv;
 
     float hash(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
@@ -63,6 +75,20 @@ const FinalShader = {
       d -= n * disp;
       uv = uPC + vec2(d.x / uAspect, d.y);
 
+      // crossing: space twists around the viewer and a dimensional ring ripples outward
+      {
+        vec2 cc = (uv - 0.5) * vec2(uAspect, 1.0);
+        float rc = length(cc);
+        float ang = uTwist * exp(-rc * 2.4);
+        float cs = cos(ang), sn = sin(ang);
+        cc = mat2(cs, -sn, sn, cs) * cc;
+        float rw = exp(-pow((rc - uRipR) / (0.07 + uRipR * 0.09), 2.0)) * uRipAmp;
+        cc -= cc / (rc + 1e-4) * rw * 0.05;
+        cc *= 1.0 - rw * 0.035;
+        uv = 0.5 + cc / vec2(uAspect, 1.0);
+        disp += rw * 0.12;
+      }
+
       vec2 c = uv - 0.5;
       float rr = dot(c * vec2(uAspect, 1.0), c * vec2(uAspect, 1.0));
       float ca = 0.0012 + rr * 0.006 + uWarp * rr * 0.03 + abs(disp) * 0.35;
@@ -87,18 +113,24 @@ const FinalShader = {
       float fl = uFlash * (1.0 - 0.55 * smoothstep(0.0, 0.5, length(c)));
       col += vec3(1.0, 0.6, 0.26) * fl * 1.1;
 
-      col = aces(col * 0.92);
+      col = aces(col * mix(0.92, 0.86, uCalm));
       // grade: cool, slightly lifted shadows; warm highlights
       float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
       col = mix(col * vec3(0.93, 0.99, 1.08) + vec3(0.00004, 0.00012, 0.0003), col, smoothstep(0.0, 0.3, lum));
       col = mix(col, col * vec3(1.07, 1.0, 0.9), smoothstep(0.35, 0.9, lum));
+      // the new dimension: deeper, cooler shadows, a touch less saturation, warm highlights preserved
+      float l2 = dot(col, vec3(0.2126, 0.7152, 0.0722));
+      col = mix(col, vec3(l2), 0.12 * uCool);
+      col += vec3(-0.0006, 0.0006, 0.0030) * uCool * (1.0 - smoothstep(0.0, 0.25, l2));
       col = pow(col, vec3(1.0 / 2.0));
+      col = mix(col, col * col * (3.0 - 2.0 * col), 0.2); // gentle filmic contrast
 
       float vig = smoothstep(1.2, 0.2, length(c * vec2(uAspect * 0.8, 1.2)));
-      col *= mix(0.5, 1.0, vig);
+      col *= mix(mix(0.5, 0.42, uCool), 1.0, vig);
 
       float g = hash(vUv * 1800.0 + fract(uTime) * 91.7) - 0.5;
       col += g * 0.012;
+      col *= 1.0 - uFade;
       gl_FragColor = vec4(max(col, 0.0), 1.0);
     }
   `,
@@ -119,6 +151,7 @@ export class PostFX {
     this.composer = new EffectComposer(renderer, rt);
     this.composer.addPass(new RenderPass(scene, camera));
     this.bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.4, 0.55, 0.72);
+    this.bloom.threshold = 0.74;
     this.composer.addPass(this.bloom);
     this.final = new ShaderPass(FinalShader);
     this.composer.addPass(this.final);
@@ -127,12 +160,17 @@ export class PostFX {
   setSize(w: number, h: number, pr: number) {
     this.composer.setPixelRatio(pr);
     this.composer.setSize(w, h);
+    // the bloom chain works at half resolution: the glow is soft anyway and it costs ~4x less
+    this.bloom.setSize(Math.round(w * pr * 0.5), Math.round(h * pr * 0.5));
     this.final.uniforms.uAspect.value = w / h;
   }
 
   update(
     time: number,
-    o: { warp: number; flash: number; bloom: number; lens: number; shockR: number; shockAmp: number; pc: THREE.Vector2; pr: number },
+    o: {
+      warp: number; flash: number; bloom: number; lens: number; shockR: number; shockAmp: number; pc: THREE.Vector2; pr: number;
+      twist: number; ripR: number; ripAmp: number; cool: number; fade: number; calm: number;
+    },
   ) {
     const u = this.final.uniforms;
     u.uTime.value = time;
@@ -143,6 +181,12 @@ export class PostFX {
     u.uShockAmp.value = o.shockAmp;
     u.uPC.value.copy(o.pc);
     u.uPR.value = o.pr;
+    u.uTwist.value = o.twist;
+    u.uRipR.value = o.ripR;
+    u.uRipAmp.value = o.ripAmp;
+    u.uCool.value = o.cool;
+    u.uFade.value = o.fade;
+    u.uCalm.value = o.calm;
     this.bloom.strength = o.bloom;
   }
 
@@ -151,6 +195,9 @@ export class PostFX {
   }
 
   dispose() {
+    this.composer.passes.forEach((p) => (p as { dispose?: () => void }).dispose?.());
+    this.composer.renderTarget1.dispose();
+    this.composer.renderTarget2.dispose();
     this.composer.dispose();
   }
 }

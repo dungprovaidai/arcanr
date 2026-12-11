@@ -95,7 +95,7 @@ export const LAYERS: LayerCfg[] = [
   },
   {
     id: "petals",
-    z: 0.32,
+    z: 0.5,
     spin: -0.085,
     scrollK: -0.7,
     phase: 0.9,
@@ -107,7 +107,7 @@ export const LAYERS: LayerCfg[] = [
   },
   {
     id: "geometry",
-    z: 0.68,
+    z: 1.05,
     spin: 0.055,
     scrollK: 0.5,
     phase: 1.2,
@@ -121,7 +121,7 @@ export const LAYERS: LayerCfg[] = [
   },
   {
     id: "sigil",
-    z: 1.1,
+    z: 1.7,
     spin: -0.038,
     scrollK: -0.4,
     phase: 2.1,
@@ -132,11 +132,12 @@ export const LAYERS: LayerCfg[] = [
       { type: "ring", r: 0.7, w: 0.002, t0: 3.0, t1: 3.7, i: 1.1 },
       { type: "ring", r: 0.765, w: 0.002, t0: 3.2, t1: 3.9, i: 1.1 },
       { type: "runes", r0: 0.712, r1: 0.753, t0: 3.2, t1: 4.2, count: 72, seed: 3, style: 0, i: 1.2 },
+      { type: "ticks", r0: 0.772, r1: 0.784, t0: 3.5, t1: 4.2, count: 144, w: 0.0009, major: 6, i: 0.9 },
     ],
   },
   {
     id: "runes",
-    z: 1.55,
+    z: 2.5,
     spin: 0.024,
     scrollK: 0.28,
     phase: 0.7,

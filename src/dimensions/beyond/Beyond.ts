@@ -26,7 +26,7 @@ void main(){
   float s = starLayer(dir, 46.0, 0.88, 0.07, uTime) + starLayer(dir, 96.0, 0.92, 0.08, uTime) * 0.7;
   vec3 tint = mix(vec3(1.0, 0.93, 0.80), vec3(0.75, 0.85, 1.0), hash13(floor(dir * 46.0)));
   col += tint * s * 0.7;
-  col = col * 0.42 + tint * s * 0.2;
+  col = col * 0.32 + tint * s * 0.2;
   gl_FragColor = vec4(col, 1.0);
 }
 `;
@@ -51,7 +51,7 @@ void main(){
   float cs = cos(a), sn = sin(a);
   vec2 uv = mat2(cs, -sn, sn, cs) * c + 0.5;
   vec4 t = texture2D(uMap, uv);
-  gl_FragColor = vec4(t.rgb * 0.5, t.a) * uFade;
+  gl_FragColor = vec4(t.rgb * 0.36, t.a) * uFade;
 }
 `;
 
@@ -154,7 +154,7 @@ export class Beyond implements Dimension {
 
   update(ctx: FrameContext) {
     const z = ctx.camZ;
-    const windowed = z > 0.6;
+    const windowed = z > 0.45;
     this.domeMat.uniforms.uTime.value = ctx.time;
     setWindowed(this.domeMat, windowed);
     setWindowed(this.stars.material, windowed);

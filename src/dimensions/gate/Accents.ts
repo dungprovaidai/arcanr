@@ -110,6 +110,7 @@ attribute vec4 aSeed; // rho, theta, z, rand
 uniform float uPhase;
 uniform float uTime;
 uniform float uReveal;
+uniform float uFade;
 uniform float uPixelRatio;
 uniform float uScale;
 varying float vAlpha;
@@ -123,7 +124,7 @@ void main(){
   gl_Position = projectionMatrix * mv;
   float tw = 0.5 + 0.5 * sin(uTime * (1.0 + aSeed.w * 3.0) + aSeed.w * 100.0);
   float rv = smoothstep(uReveal * 1.7, uReveal * 1.7 - 0.25, aSeed.x);
-  vAlpha = rv * tw * tw * (0.25 + aSeed.w * 0.75);
+  vAlpha = rv * tw * tw * (0.25 + aSeed.w * 0.75) * uFade;
   gl_PointSize = clamp((1.2 + aSeed.w * 2.4) * uPixelRatio * (11.0 / max(-mv.z, 0.5)), 1.0, 12.0 * uPixelRatio);
 }
 `;
@@ -147,7 +148,7 @@ export class Embers {
     for (let i = 0; i < count; i++) {
       seed[i * 4] = 0.38 + Math.pow(Math.random(), 0.8) * 1.15; // rho
       seed[i * 4 + 1] = Math.random() * Math.PI * 2;
-      seed[i * 4 + 2] = 0.05 + Math.random() * 1.3;
+      seed[i * 4 + 2] = 0.05 + Math.random() * 2.5;
       seed[i * 4 + 3] = Math.random();
     }
     const geo = new THREE.BufferGeometry();
@@ -160,6 +161,7 @@ export class Embers {
         uPhase: { value: 0 },
         uTime: { value: 0 },
         uReveal: { value: 0 },
+        uFade: { value: 1 },
         uPixelRatio: { value: 1 },
         uScale: { value: GATE_SCALE },
       },
@@ -172,14 +174,15 @@ export class Embers {
     this.points.frustumCulled = false;
     this.points.renderOrder = 15;
   }
-  update(time: number, dt: number, spin: number, reveal: number, pixelRatio: number) {
+  update(time: number, dt: number, spin: number, reveal: number, pixelRatio: number, fade = 1) {
     this.phase += dt * spin;
     const u = this.material.uniforms;
     u.uPhase.value = this.phase;
     u.uTime.value = time;
     u.uReveal.value = reveal;
+    u.uFade.value = fade;
     u.uPixelRatio.value = pixelRatio;
-    this.points.visible = reveal > 0.001;
+    this.points.visible = reveal > 0.001 && fade > 0.003;
   }
   dispose() {
     this.points.geometry.dispose();
