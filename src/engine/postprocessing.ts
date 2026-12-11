@@ -19,7 +19,10 @@ const FinalShader = {
     uTwist: { value: 0 },
     uRipR: { value: 0 },
     uRipAmp: { value: 0 },
-    uCool: { value: 0 },
+    uDesat: { value: 0 },
+    uVig: { value: 0.5 },
+    uShadow: { value: new THREE.Vector3() },
+    uFlashCol: { value: new THREE.Vector3(1, 0.6, 0.26) },
     uFade: { value: 0 },
     uCalm: { value: 0 },
   },
@@ -42,7 +45,10 @@ const FinalShader = {
     uniform float uTwist;
     uniform float uRipR;
     uniform float uRipAmp;
-    uniform float uCool;
+    uniform float uDesat;
+    uniform float uVig;
+    uniform vec3 uShadow;
+    uniform vec3 uFlashCol;
     uniform float uFade;
     uniform float uCalm;
     varying vec2 vUv;
@@ -111,7 +117,7 @@ const FinalShader = {
 
       // warm wash while the camera passes through the threshold
       float fl = uFlash * (1.0 - 0.55 * smoothstep(0.0, 0.5, length(c)));
-      col += vec3(1.0, 0.6, 0.26) * fl * 1.1;
+      col += uFlashCol * fl * 1.1;
 
       col = aces(col * mix(0.92, 0.86, uCalm));
       // grade: cool, slightly lifted shadows; warm highlights
@@ -120,13 +126,13 @@ const FinalShader = {
       col = mix(col, col * vec3(1.07, 1.0, 0.9), smoothstep(0.35, 0.9, lum));
       // the new dimension: deeper, cooler shadows, a touch less saturation, warm highlights preserved
       float l2 = dot(col, vec3(0.2126, 0.7152, 0.0722));
-      col = mix(col, vec3(l2), 0.12 * uCool);
-      col += vec3(-0.0006, 0.0006, 0.0030) * uCool * (1.0 - smoothstep(0.0, 0.25, l2));
+      col = mix(col, vec3(l2), uDesat);
+      col += uShadow * (1.0 - smoothstep(0.0, 0.25, l2));
       col = pow(col, vec3(1.0 / 2.0));
       col = mix(col, col * col * (3.0 - 2.0 * col), 0.2); // gentle filmic contrast
 
       float vig = smoothstep(1.2, 0.2, length(c * vec2(uAspect * 0.8, 1.2)));
-      col *= mix(mix(0.5, 0.42, uCool), 1.0, vig);
+      col *= mix(uVig, 1.0, vig);
 
       float g = hash(vUv * 1800.0 + fract(uTime) * 91.7) - 0.5;
       col += g * 0.012;
@@ -169,7 +175,8 @@ export class PostFX {
     time: number,
     o: {
       warp: number; flash: number; bloom: number; lens: number; shockR: number; shockAmp: number; pc: THREE.Vector2; pr: number;
-      twist: number; ripR: number; ripAmp: number; cool: number; fade: number; calm: number;
+      twist: number; ripR: number; ripAmp: number; shadow: [number, number, number]; desat: number; vig: number;
+      flashCol: [number, number, number]; fade: number; calm: number;
     },
   ) {
     const u = this.final.uniforms;
@@ -184,7 +191,10 @@ export class PostFX {
     u.uTwist.value = o.twist;
     u.uRipR.value = o.ripR;
     u.uRipAmp.value = o.ripAmp;
-    u.uCool.value = o.cool;
+    u.uDesat.value = o.desat;
+    u.uVig.value = o.vig;
+    (u.uShadow.value as THREE.Vector3).set(...o.shadow);
+    (u.uFlashCol.value as THREE.Vector3).set(...o.flashCol);
     u.uFade.value = o.fade;
     u.uCalm.value = o.calm;
     this.bloom.strength = o.bloom;

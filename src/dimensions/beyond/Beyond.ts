@@ -3,6 +3,7 @@ import { bakeCosmosCube, bakeNebulaSlab, setWindowed, stencilWindow } from "../.
 import { NOISE, SKY_STARS } from "../../engine/glsl";
 import { Starfield } from "../../engine/Starfield";
 import type { Dimension, FrameContext } from "../../engine/types";
+import { newPaletteOut, paletteAt } from "../layout";
 
 const domeVert = /* glsl */ `
 varying vec3 vWorld;
@@ -18,16 +19,21 @@ precision highp float;
 varying vec3 vWorld;
 uniform float uTime;
 uniform samplerCube uCube;
+uniform vec3 uTint;
+uniform float uRot;
 ${NOISE}
 ${SKY_STARS}
 void main(){
   vec3 dir = normalize(vWorld - cameraPosition);
+  // every dimension turns the same cosmos to a different quarter of the sky
+  float cr = cos(uRot), sr = sin(uRot);
+  dir.xz = mat2(cr, -sr, sr, cr) * dir.xz;
   vec3 col = textureCube(uCube, dir).rgb;
   float s = starLayer(dir, 46.0, 0.88, 0.07, uTime) + starLayer(dir, 96.0, 0.92, 0.08, uTime) * 0.7;
   vec3 tint = mix(vec3(1.0, 0.93, 0.80), vec3(0.75, 0.85, 1.0), hash13(floor(dir * 46.0)));
   col += tint * s * 0.7;
   col = col * 0.32 + tint * s * 0.2;
-  gl_FragColor = vec4(col, 1.0);
+  gl_FragColor = vec4(col * uTint, 1.0);
 }
 `;
 
@@ -85,6 +91,7 @@ export class Beyond implements Dimension {
   private readonly slabs: Slab[] = [];
   private readonly textures: THREE.Texture[] = [];
   private readonly cube: THREE.CubeTexture;
+  private readonly pal = newPaletteOut();
   private readonly stars = new Starfield({
     count: 6800, near: 2, far: 300, spread: 90, cone: [3.5, 0.62], size: [0.7, 2.4], warm: 0.07, drift: 0,
   });
@@ -97,7 +104,7 @@ export class Beyond implements Dimension {
     this.domeMat = new THREE.ShaderMaterial({
       vertexShader: domeVert,
       fragmentShader: domeFrag,
-      uniforms: { uTime: { value: 0 }, uCube: { value: this.cube } },
+      uniforms: { uTime: { value: 0 }, uCube: { value: this.cube }, uTint: { value: new THREE.Vector3(1, 1, 1) }, uRot: { value: 0 } },
       side: THREE.BackSide,
       depthWrite: false,
       depthTest: false,
@@ -156,6 +163,9 @@ export class Beyond implements Dimension {
     const z = ctx.camZ;
     const windowed = z > 0.45;
     this.domeMat.uniforms.uTime.value = ctx.time;
+    paletteAt(ctx.state.world, this.pal);
+    (this.domeMat.uniforms.uTint.value as THREE.Vector3).set(...this.pal.tint);
+    this.domeMat.uniforms.uRot.value = this.pal.rot;
     setWindowed(this.domeMat, windowed);
     setWindowed(this.stars.material, windowed);
     setWindowed(this.dust.material, windowed);

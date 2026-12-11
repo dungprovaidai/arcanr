@@ -1,7 +1,9 @@
 import * as THREE from "three";
 import type { Chapter } from "../../content/chapters";
 import type { Dimension, FrameContext } from "../../engine/types";
+import { ExitGate } from "../../engine/ExitGate";
 import { JOURNEY } from "../../engine/scroll";
+import { D1_EXIT_Z, PALETTES } from "../layout";
 import { Fragments } from "./Fragments";
 import { SpaceText } from "./SpaceText";
 
@@ -23,6 +25,7 @@ export class Identity implements Dimension {
   readonly group = new THREE.Group();
   private readonly fragments: Fragments;
   private readonly text: SpaceText;
+  private readonly exit = new ExitGate(2.1, PALETTES[2].accent);
 
   constructor(chapter: Chapter, maxAniso: number) {
     const tz = JOURNEY.arriveZ - TEXT_DEPTH;
@@ -35,7 +38,8 @@ export class Identity implements Dimension {
       },
     });
     this.text = new SpaceText(chapter, tz, maxAniso);
-    this.group.add(this.fragments.mesh, this.text.group);
+    this.exit.mesh.position.set(0, 0, D1_EXIT_Z);
+    this.group.add(this.fragments.mesh, this.text.group, this.exit.mesh);
   }
 
   prewarm(renderer: THREE.WebGLRenderer) {
@@ -49,13 +53,28 @@ export class Identity implements Dimension {
     this.fragments.update(ctx.time, visible, windowed);
 
     // the introduction exists only after arrival; it leaves quickly when the user turns back
-    const presence = state.phase === "arrival" ? 1 : state.phase === "reverse" ? S(0.82, 0.98, state.cross) : 0;
-    const dissolve = S(0.05, 0.62, state.explore);
+    const arrived = state.phase === "arrival" && state.dim === 1;
+    const presence = arrived ? 1 : state.phase === "reverse" && state.transFrom === 0 ? S(0.82, 0.98, state.cross) : 0;
+    const dissolve = S(0.05, 0.62, state.rails[1]);
     this.text.update(ctx.time, camera.aspect, state.arrivedTime, presence, dissolve, ctx.camZ, windowed);
+
+    // the sigil of passage that kindles ahead as the camera closes in on the end of this dimension
+    let I = 0;
+    let fill = 0;
+    if (state.src === 1) {
+      I = S(0, 0.85, state.tension);
+      fill = S(0.55, 1, state.tension);
+      if (state.phase === "crossing" || state.phase === "reverse") {
+        I = 1 - S(0.2, 0.32, state.cross);
+        fill = 1 - S(0.15, 0.27, state.cross);
+      }
+    }
+    this.exit.update(ctx.time, I, fill);
   }
 
   dispose() {
     this.fragments.dispose();
     this.text.dispose();
+    this.exit.dispose();
   }
 }

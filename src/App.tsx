@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { chapters } from "./content/chapters";
+import { domains, knowledge } from "./content/knowledge";
+import { projects } from "./content/projects";
 import { Experience, webglAvailable } from "./engine/Experience";
 
 /** Screen-reader / no-script copy of the introduction. The visible version is set inside the 3D world. */
@@ -17,6 +19,22 @@ function Copy({ visible }: { visible: boolean }) {
         ))}
       </h1>
       <p className="statement">{c.statement}</p>
+      <h2>Projects</h2>
+      <ul>
+        {projects.map((p) => (
+          <li key={p.id}>
+            {p.title} — {p.summary} {p.tags.join(", ")}
+          </li>
+        ))}
+      </ul>
+      <h2>Knowledge</h2>
+      <ul>
+        {knowledge.map((k) => (
+          <li key={k.id}>
+            {k.label} ({domains[k.domain].label}) — {k.summary}
+          </li>
+        ))}
+      </ul>
     </section>
   );
 }
@@ -71,6 +89,18 @@ export default function App() {
       <canvas ref={canvasRef} className="stage" aria-hidden="true" />
       <div ref={overlayRef} className="pointer-events-none fixed inset-0 z-10 select-none">
         <Copy visible={false} />
+        <div className="card" data-card aria-hidden="true">
+          <p className="k-kicker" data-k-kicker />
+          <h2 className="k-title" data-k-title />
+          <p className="k-line" data-k-line />
+        </div>
+        <aside className="caption" data-caption>
+          <p className="c-kicker" data-c-kicker />
+          <h3 className="c-title" data-c-title />
+          <p className="c-body" data-c-body />
+          <p className="c-meta" data-c-meta />
+          <a className="c-link" data-c-link target="_blank" rel="noopener noreferrer" />
+        </aside>
         <div className="hint-wrap" data-hint-wrap>
           <div className="hint">
             <span className="line" />

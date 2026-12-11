@@ -53,9 +53,15 @@ export class ArcaneGate implements Dimension {
     const { time, dt, state, sparks, pixelRatio, camZ, mouse } = ctx;
     const clock = state.clock;
     this.emitCrossing(ctx);
-    // every part of the gate fades with distance to the lens (see `gateFade`), so hiding it is invisible
-    this.group.visible = camZ > 0.01;
+    // The passage (tunnel) is not part of the gate's silhouette: it stays alive until the traveller has
+    // flown through it, and only then lets go — never at the moment the camera crosses the portal plane.
+    this.group.visible = camZ > -18;
     if (!this.group.visible) return;
+    if (camZ <= 0.01) {
+      this.hideGate(ctx);
+      return;
+    }
+    this.emitAnticipation(ctx);
     const gateFade = smooth(0.05, 3.2, camZ);
 
     // ── tilt: the whole sigil turns slightly toward the pointer, so layers separate in depth ──
@@ -73,7 +79,7 @@ export class ArcaneGate implements Dimension {
     const swirl = smooth(1.4, 5.0, camZ);
     this.portal.update(time, state.portalOpen, state.expand, swirl, state.pulse, state.pulseAmp, state.gather);
     this.fractures.update(time, state.crack, state.portalOpen, state.expand, camZ, state.energy);
-    this.tunnel.update(time, state.portalOpen, camZ > 0.45, state.arrive, state.warp);
+    this.tunnel.update(time, state.portalOpen, camZ > 0.45, state.arrive, state.warp, state.tension);
     const haloI =
       (smooth(1.8, 4.3, clock) * 0.7 + state.portalOpen * 0.6) * state.energy * state.introGlow * (1 + state.gather * 0.6) * gateFade;
     this.halo.update(time, haloI);
@@ -117,6 +123,42 @@ export class ArcaneGate implements Dimension {
           rand(0.8, 2.0), rand(1.4, 3.4),
         );
       }
+    }
+  }
+
+  /** Everything that belongs to the gate itself goes dark once the lens is behind it; the tunnel carries on. */
+  private hideGate(ctx: FrameContext) {
+    const { state, time } = ctx;
+    this.tilt.rotation.set(0, 0, 0);
+    this.halo.mesh.visible = false;
+    this.embers.points.visible = false;
+    this.gimbals.group.visible = false;
+    this.portal.mask.visible = false;
+    this.portal.rim.visible = false;
+    this.fractures.mesh.visible = false;
+    this.spark.mesh.visible = false;
+    this.layers.forEach((l) => (l.mesh.visible = false));
+    this.tunnel.update(time, state.portalOpen, false, state.arrive, state.warp, state.tension);
+  }
+
+  private inflowAcc = 0;
+  /** Anticipation: as the camera nears the threshold the gate inhales — light streams in toward the core. */
+  private emitAnticipation(ctx: FrameContext) {
+    const { state, sparks, dt, quality } = ctx;
+    if (state.src !== 0 || state.tension < 0.2 || quality < 1) return;
+    const T = state.tension;
+    this.inflowAcc += dt * (14 + 150 * T * T);
+    while (this.inflowAcc >= 1) {
+      this.inflowAcc -= 1;
+      const a = Math.random() * Math.PI * 2;
+      const rr = GATE_SCALE * rand(0.5, 1.15);
+      const pull = rand(2.2, 4.2);
+      const sw = rand(0.4, 1.4);
+      sparks.emit(
+        Math.cos(a) * rr, Math.sin(a) * rr, rand(0.1, 1.8),
+        -Math.cos(a) * pull - Math.sin(a) * sw, -Math.sin(a) * pull + Math.cos(a) * sw, rand(-0.2, 0.3),
+        rand(0.45, 0.8), rand(1.3, 2.8),
+      );
     }
   }
 

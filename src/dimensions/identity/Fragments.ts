@@ -120,6 +120,12 @@ interface Opts {
   count: number;
   /** Rejection test so fragments never cross the typography. */
   avoid: (x: number, y: number, z: number) => boolean;
+  /** Seed of the deterministic composition. */
+  seed?: number;
+  /** How deep the field reaches in front of the mesh origin. */
+  depth?: number;
+  /** Fraction of warm (amber) shards. */
+  warm?: number;
 }
 
 /**
@@ -139,12 +145,12 @@ export class Fragments {
     const pos = new Float32Array(o.count * 4);
     const rot = new Float32Array(o.count * 4);
     const misc = new Float32Array(o.count * 4);
-    let rng = 1337;
+    let rng = o.seed ?? 1337;
     const rand = () => ((rng = (rng * 1664525 + 1013904223) >>> 0) / 4294967296); // deterministic composition
     for (let i = 0; i < o.count; i++) {
       let x = 0, y = 0, z = 0;
       for (let tries = 0; tries < 40; tries++) {
-        z = -3 - Math.pow(rand(), 0.8) * 62;
+        z = -3 - Math.pow(rand(), 0.8) * (o.depth ?? 62);
         const spread = 4 + Math.abs(z) * 0.5;
         x = (rand() * 2 - 1) * spread * 1.5;
         y = (rand() * 2 - 1) * spread * 0.7;
@@ -153,7 +159,7 @@ export class Fragments {
       const sc = 0.7 + Math.pow(rand(), 1.8) * 3.2 * (0.6 + Math.abs(z) * 0.03);
       pos.set([x, y, z, sc], i * 4);
       rot.set([(rand() - 0.5) * 1.5, (rand() - 0.5) * 1.5, (rand() - 0.5) * 0.09, rand() * 6.28], i * 4);
-      misc.set([Math.floor(rand() * 4), rand(), rand() < 0.62 ? 1 : 0, 0.5 + rand()], i * 4);
+      misc.set([Math.floor(rand() * 4), rand(), rand() < (o.warm ?? 0.62) ? 1 : 0, 0.5 + rand()], i * 4);
     }
     geo.setAttribute("aPos", new THREE.InstancedBufferAttribute(pos, 4));
     geo.setAttribute("aRot", new THREE.InstancedBufferAttribute(rot, 4));

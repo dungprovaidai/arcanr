@@ -1,16 +1,22 @@
 import gsap from "gsap";
 import * as THREE from "three";
+import { dimensionMeta } from "../content/chapters";
 import { GATE_SCALE, PORTAL_RADIUS } from "../dimensions/gate/config";
-import { createDimensions } from "../dimensions/registry";
+import { newPaletteOut, paletteAt } from "../dimensions/layout";
+import { dimensionSlots } from "../dimensions/registry";
+import { Caption } from "./caption";
+import { Hyperspace } from "./Hyperspace";
 import { createIntro } from "./intro";
+import { DimensionManager } from "./loader";
 import { PostFX } from "./postprocessing";
+import { QualityGovernor } from "./quality";
 import { CAM_START, createScrollDirector, type ScrollDirector } from "./scroll";
 import { SparkSystem } from "./SparkSystem";
-import type { Dimension, ExperienceState, FrameContext } from "./types";
+import type { ExperienceState, FrameContext, Host, InputState } from "./types";
 
 export interface ExperienceOptions {
   canvas: HTMLCanvasElement;
-  /** Holds the (only) DOM chrome: the scroll cue. */
+  /** Holds the (only) DOM chrome: the scroll cue and the typographic caption. */
   overlay: HTMLElement;
   /** Called if WebGL is unavailable or the context is lost for good. */
   onFatal?: () => void;
@@ -33,8 +39,10 @@ export function webglAvailable() {
 }
 
 /**
- * Owns the renderer, post-processing, the shared clock and the list of
- * dimensions. Register a new Dimension in dimensions/registry.ts to extend the journey.
+ * Owns the renderer, post-processing, the clocks and the dimension manager. Two clocks run side by side:
+ *  - simulation time (`dt`, clamped) drives particles and ambient motion,
+ *  - cinematic time (`cdt`, wall-clock with a generous cap) drives transitions and rails,
+ * so a slow frame never stretches a transition and a fast one never shortens it.
  */
 export class Experience {
   readonly state: ExperienceState = {
@@ -53,20 +61,37 @@ export class Experience {
     hint: 0,
     introDone: false,
     phase: "approach",
+    dim: 0,
+    src: 0,
+    transFrom: 0,
+    transTo: 1,
+    rails: [0, 0, 0, 0],
+    world: 0,
     approach: 0,
     cross: 0,
     arrive: 0,
     explore: 0,
     arrivedTime: 0,
+    idle: 0,
     motion: 1,
     twist: 0,
     ripple: 0,
     rippleAmp: 0,
     fade: 0,
     tension: 0,
-    cool: 0,
+    streak: 0,
+    streakCol: [1, 0.6, 0.25],
+    flashCol: [1, 0.6, 0.26],
     progress: 0,
+    camX: 0,
+    camY: 0,
     camZ: CAM_START,
+    lookX: 0,
+    lookY: 0,
+    lookZ: -10,
+    parallax: 1,
+    shiftC: [0, 0, 0],
+    shiftL: [0, 0, 0],
     spinAngle: 0,
     expand: 1,
     warp: 0,
@@ -82,7 +107,10 @@ export class Experience {
   private readonly camera = new THREE.PerspectiveCamera(38, 1, 0.05, 1500);
   private readonly post: PostFX;
   private readonly sparks = new SparkSystem();
-  private readonly dimensions: Dimension[];
+  private readonly hyper = new Hyperspace();
+  private readonly manager: DimensionManager;
+  private readonly caption: Caption;
+  private readonly governor: QualityGovernor;
   private readonly opts: ExperienceOptions;
   private readonly reduced: boolean;
   private readonly reducedMq = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -92,21 +120,26 @@ export class Experience {
   private fit = 1;
   private readonly mouse = new THREE.Vector2();
   private readonly mouseS = new THREE.Vector2();
+  private readonly input: InputState = { nx: 0, ny: 0, px: 0, py: 0, click: false, active: false };
+  private down = { x: 0, y: 0, t: 0, on: false };
+  private cursorWant = false;
+  private cursorNow = false;
   private lastProgress = 0;
   private scrollVel = 0;
-  private frameAvg = 1 / 60;
-  private frameCount = 0;
-  private settleFrames = 0;
+  private prevZ = CAM_START;
+  private camSpeed = 0;
   private disposed = false;
   private introTl?: gsap.core.Timeline;
   private introBoost = 0;
   private introScale = 1;
   private scroller?: ScrollDirector;
+  private readonly pal = newPaletteOut();
   private readonly lookAt = new THREE.Vector3();
   private readonly v0 = new THREE.Vector3();
   private readonly v1 = new THREE.Vector3();
   private readonly pc = new THREE.Vector2(0.5, 0.5);
   private readonly touch = { y: 0 };
+  private readonly host: Host;
 
   constructor(opts: ExperienceOptions) {
     this.opts = opts;
@@ -120,24 +153,32 @@ export class Experience {
       stencil: true,
     });
     this.renderer.setClearColor(0x000000, 1);
-    this.pixelRatio = Math.min(window.devicePixelRatio || 1, 1.5);
+    this.governor = new QualityGovernor(window.devicePixelRatio || 1);
+    this.pixelRatio = this.governor.pixelRatio;
     this.renderer.setPixelRatio(this.pixelRatio);
 
-    this.dimensions = createDimensions(this.renderer);
-    this.dimensions.forEach((d) => this.scene.add(d.group));
-    this.scene.add(this.sparks.points);
+    this.caption = new Caption(opts.overlay);
+    this.host = {
+      caption: this.caption,
+      setCursor: (p) => (this.cursorWant = this.cursorWant || p),
+      seekRail: (e) => this.scroller?.seekRail(e),
+    };
+
+    this.manager = new DimensionManager(this.renderer, this.scene, this.camera, dimensionSlots());
+    this.scene.add(this.sparks.points, this.hyper.lines);
 
     this.post = new PostFX(this.renderer, this.scene, this.camera);
     this.resize();
 
     window.addEventListener("resize", this.resize);
     window.addEventListener("pointermove", this.onPointer, { passive: true });
+    window.addEventListener("pointerdown", this.onDown, { passive: true });
+    window.addEventListener("pointerup", this.onUp, { passive: true });
     // not passive: the page never scrolls natively, the journey director owns the gesture
     window.addEventListener("wheel", this.onWheel, { passive: false });
     window.addEventListener("touchstart", this.onTouchStart, { passive: true });
     window.addEventListener("touchmove", this.onTouchMove, { passive: false });
     window.addEventListener("keydown", this.onKey);
-    document.addEventListener("visibilitychange", this.onVisibility);
     opts.canvas.addEventListener("webglcontextlost", this.onContextLost);
   }
 
@@ -146,11 +187,29 @@ export class Experience {
     document.documentElement.style.overflow = "hidden";
     document.body.style.overflow = "hidden";
 
-    this.scroller = createScrollDirector(this.state, this.opts.overlay, { reduced: this.reduced });
+    this.scroller = createScrollDirector(this.state, this.opts.overlay, {
+      reduced: this.reduced,
+      ensure: (d) => this.manager.ensure(d),
+      onPhase: (p) => {
+        if (p === "crossing" || p === "reverse") {
+          this.caption.hide();
+          this.caption.hideCard();
+        }
+      },
+      onDimension: (to, from) => {
+        this.manager.want(to);
+        this.caption.hide();
+        if (to !== from && to >= 2) {
+          const meta = dimensionMeta[to];
+          this.caption.showCard(`Dimension ${meta.index}`, meta.name, meta.line);
+        }
+      },
+    });
     this.introTl = createIntro(this.state, () => this.scroller?.enable());
     if (this.reduced) this.introTl.timeScale(3.2);
 
-    this.prewarm();
+    this.manager.want(0);
+    this.manager.prewarmAll();
 
     // a tab switch or a long stall must never fast-forward the opening
     gsap.ticker.lagSmoothing(800, 40);
@@ -164,36 +223,17 @@ export class Experience {
           this.introScale = 0;
           if (c >= 5.7) this.scroller?.enable();
         },
-        /** Freeze the crossing at u (0..1) or release with null. */
-        cross: (u: number | null) => this.scroller?.debugCross(u),
-        go: (p: "approach" | "arrival") => this.scroller?.debugGo(p),
+        /** Freeze transition `from → from+1` at u (0..1), or release with null. */
+        cross: (from: number, u: number | null) => this.scroller?.debugCross(from, u),
+        jump: (dim: number, rail = 0) => this.scroller?.debugJump(dim, rail),
         push: (px: number) => this.scroller?.push(px),
         pr: (r: number) => {
           this.pixelRatio = r;
           this.resize();
         },
-        info: () => this.renderer.info.render,
+        info: () => ({ render: this.renderer.info.render, memory: this.renderer.info.memory }),
       };
     }
-  }
-
-  /**
-   * Compile every shader program and upload every texture once, before the first frame that
-   * could need them, so the crossing never stutters on a first-use compile.
-   */
-  private prewarm() {
-    const saved = new Map<THREE.Object3D, boolean>();
-    this.scene.traverse((o) => {
-      saved.set(o, o.visible);
-      o.visible = true;
-    });
-    this.dimensions.forEach((d) => d.prewarm?.(this.renderer));
-    try {
-      this.renderer.compile(this.scene, this.camera);
-    } catch {
-      /* compile is best-effort */
-    }
-    saved.forEach((v, o) => (o.visible = v));
   }
 
   /** Scrolling during the opening accelerates it. */
@@ -238,12 +278,24 @@ export class Experience {
 
   private onPointer = (e: PointerEvent) => {
     this.mouse.set((e.clientX / window.innerWidth) * 2 - 1, -((e.clientY / window.innerHeight) * 2 - 1));
+    this.input.nx = this.mouse.x;
+    this.input.ny = this.mouse.y;
+    this.input.px = e.clientX;
+    this.input.py = e.clientY;
+    this.input.active = true;
   };
-
-  private onVisibility = () => {
-    // resume without a time jump; the director clamps dt, gsap's lag smoothing covers the opening
-    if (!document.hidden) this.frameCount = 0;
-    this.settleFrames = 0;
+  private onDown = (e: PointerEvent) => {
+    if ((e.target as HTMLElement | null)?.closest?.("a")) return;
+    this.down = { x: e.clientX, y: e.clientY, t: performance.now(), on: true };
+  };
+  private onUp = (e: PointerEvent) => {
+    if (!this.down.on) return;
+    this.down.on = false;
+    const moved = Math.hypot(e.clientX - this.down.x, e.clientY - this.down.y);
+    if (moved < 8 && performance.now() - this.down.t < 600) {
+      this.onPointer(e);
+      this.input.click = true;
+    }
   };
 
   private onContextLost = (e: Event) => {
@@ -263,25 +315,11 @@ export class Experience {
     this.camera.updateProjectionMatrix();
   };
 
-  /** Drops resolution if the machine can't hold ~38 fps; never fights a transition. */
-  private adaptQuality(dt: number) {
-    if (this.settleFrames < 60) {
-      this.settleFrames++;
-      return;
-    }
-    this.frameAvg += (dt - this.frameAvg) * 0.05;
-    this.frameCount++;
-    if (this.frameCount > 90 && this.frameAvg > 1 / 38 && this.pixelRatio > 0.8 && this.state.phase !== "crossing") {
-      this.pixelRatio = Math.max(0.75, this.pixelRatio - 0.25);
-      this.frameCount = 0;
-      this.frameAvg = 1 / 60;
-      this.resize();
-    }
-  }
-
   private tick = (_t: number, deltaMs: number) => {
     if (this.disposed) return;
-    const dt = clamp(deltaMs / 1000, 0.001, 0.05);
+    const raw = deltaMs / 1000;
+    const dt = clamp(raw, 0.001, 0.05); // simulation
+    const cdt = clamp(raw, 0.001, 0.25); // cinematic
     this.time += dt;
     const s = this.state;
 
@@ -294,24 +332,30 @@ export class Experience {
     }
 
     // ── journey: input → state machine → every visual parameter ──
-    this.scroller?.update(dt);
+    this.scroller?.update(dt, cdt);
+    s.idle += cdt;
     const v = Math.abs(s.progress - this.lastProgress) / dt;
     this.scrollVel += (v - this.scrollVel) * 0.12;
     this.lastProgress = s.progress;
 
-    // ── camera ──
+    // ── camera rig: pose from the director + pointer parallax + dimension-driven shifts ──
     const zRaw = s.camZ + s.introDolly;
     const z = zRaw > 0 ? zRaw * this.fit : zRaw;
     this.mouseS.lerp(this.mouse, 1 - Math.exp(-dt * 2.2));
     const m = s.motion;
-    const infl = (0.45 + 0.55 * smooth(-8, 4, zRaw)) * (s.introDone ? 1 : 0.5 + 0.5 * smooth(2.5, 5.7, s.clock)) * (0.35 + 0.65 * m);
+    const infl =
+      s.parallax * (0.45 + 0.55 * smooth(-8, 4, zRaw)) * (s.introDone ? 1 : 0.5 + 0.5 * smooth(2.5, 5.7, s.clock)) * (0.35 + 0.65 * m);
     const breathe = (Math.sin(this.time * 0.37) * 0.5 + Math.sin(this.time * 0.91) * 0.25) * m;
-    this.camera.position.set(
-      this.mouseS.x * 0.55 * infl + breathe * 0.025,
-      this.mouseS.y * 0.33 * infl + Math.cos(this.time * 0.43) * 0.02 * m,
-      z,
+    const bx = s.camX + this.mouseS.x * 0.55 * infl + breathe * 0.025;
+    const by = s.camY + this.mouseS.y * 0.33 * infl + Math.cos(this.time * 0.43) * 0.02 * m;
+    this.camera.position.set(bx + s.shiftC[0], by + s.shiftC[1], z + s.shiftC[2]);
+    this.lookAt.set(
+      s.camX + s.lookX + this.mouseS.x * 0.15 * infl + s.shiftL[0],
+      s.camY + s.lookY + this.mouseS.y * 0.1 * infl + s.shiftL[1],
+      z + s.lookZ + s.shiftL[2],
     );
-    this.lookAt.set(this.mouseS.x * 0.15 * infl, this.mouseS.y * 0.1 * infl, z - 10);
+    s.shiftC[0] = s.shiftC[1] = s.shiftC[2] = 0;
+    s.shiftL[0] = s.shiftL[1] = s.shiftL[2] = 0;
     this.camera.lookAt(this.lookAt);
     this.camera.rotateZ(Math.sin(this.time * 0.17) * 0.005 * infl + s.roll + s.introRoll + s.warp * 0.02);
     const fov = 38 + s.fovKick + s.warp * 4;
@@ -321,10 +365,17 @@ export class Experience {
     }
     this.camera.updateMatrixWorld();
 
+    // camera speed (world units / s of cinematic time) feeds the hyperspace streaks
+    const spd = Math.abs(z - this.prevZ) / cdt;
+    this.prevZ = z;
+    this.camSpeed += (spd - this.camSpeed) * (1 - Math.exp(-cdt * 14));
+
     // ── world ──
+    this.cursorWant = false;
     const ctx: FrameContext = {
       time: this.time,
       dt,
+      cdt,
       camera: this.camera,
       state: s,
       sparks: this.sparks,
@@ -333,11 +384,23 @@ export class Experience {
       scrollVelocity: s.phase === "approach" ? this.scrollVel : 0,
       phase: s.phase,
       mouse: this.mouseS,
+      input: this.input,
+      host: this.host,
+      quality: this.governor.tier,
+      viewport: { w: window.innerWidth, h: window.innerHeight },
     };
-    for (const d of this.dimensions) d.update(ctx);
+    this.manager.update(ctx);
+    this.input.click = false;
+    if (this.cursorWant !== this.cursorNow) {
+      this.cursorNow = this.cursorWant;
+      this.opts.canvas.style.cursor = this.cursorNow ? "pointer" : "default";
+    }
     this.sparks.update(this.time, this.pixelRatio);
+    this.hyper.update(this.camSpeed, s.streak, s.streakCol);
+    this.manager.idle(s.introDone && (s.phase === "approach" || s.phase === "arrival"));
 
     // ── post: project the portal so distortion hugs its lip ──
+    paletteAt(s.world, this.pal);
     const rp = GATE_SCALE * PORTAL_RADIUS * s.expand;
     this.v0.set(0, 0, 0).project(this.camera);
     this.v1.set(rp, 0, 0).project(this.camera);
@@ -358,13 +421,21 @@ export class Experience {
       twist: s.twist,
       ripR: s.ripple,
       ripAmp: s.rippleAmp,
-      cool: s.cool,
+      shadow: this.pal.shadow,
+      desat: this.pal.desat,
+      vig: this.pal.vig,
+      flashCol: s.flashCol,
       fade: s.fade,
       calm: s.arrive,
     });
     this.post.render();
 
-    this.adaptQuality(dt);
+    // adaptive quality: never while the opening or a transition is running
+    const busy = !s.introDone || s.phase === "crossing" || s.phase === "reverse" || s.tension > 0.05 || document.hidden;
+    if (this.governor.update(raw, busy)) {
+      this.pixelRatio = this.governor.pixelRatio;
+      this.resize();
+    }
   };
 
   dispose() {
@@ -372,17 +443,20 @@ export class Experience {
     gsap.ticker.remove(this.tick);
     window.removeEventListener("resize", this.resize);
     window.removeEventListener("pointermove", this.onPointer);
+    window.removeEventListener("pointerdown", this.onDown);
+    window.removeEventListener("pointerup", this.onUp);
     window.removeEventListener("wheel", this.onWheel);
     window.removeEventListener("touchstart", this.onTouchStart);
     window.removeEventListener("touchmove", this.onTouchMove);
     window.removeEventListener("keydown", this.onKey);
-    document.removeEventListener("visibilitychange", this.onVisibility);
     this.opts.canvas.removeEventListener("webglcontextlost", this.onContextLost);
     this.introTl?.kill();
     this.scroller?.kill();
     document.documentElement.style.overflow = "";
     document.body.style.overflow = "";
-    this.dimensions.forEach((d) => d.dispose());
+    this.caption.dispose();
+    this.manager.dispose();
+    this.hyper.dispose();
     this.sparks.dispose();
     this.post.dispose();
     this.renderer.dispose();
