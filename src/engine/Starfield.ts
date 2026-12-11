@@ -9,6 +9,8 @@ export interface StarfieldOptions {
   warm?: number; // fraction of amber coloured points
   drift?: number;
   sizeScale?: number;
+  /** Volume is a cone widening with depth: radius = base + slope * depth. Keeps density high through the portal window. */
+  cone?: [number, number];
 }
 
 const vert = /* glsl */ `
@@ -53,7 +55,7 @@ void main(){
 /** Static volume of stars / dust. Lives in world space so the camera flies through it. */
 export class Starfield {
   readonly points: THREE.Points;
-  private readonly material: THREE.ShaderMaterial;
+  readonly material: THREE.ShaderMaterial;
 
   constructor(o: StarfieldOptions) {
     const pos = new Float32Array(o.count * 3);
@@ -66,11 +68,13 @@ export class Starfield {
     const tmp = new THREE.Color();
     for (let i = 0; i < o.count; i++) {
       const a = Math.random() * Math.PI * 2;
-      const r = Math.sqrt(Math.random()) * o.spread;
       const zt = Math.pow(Math.random(), 1.35);
+      const depth = o.near + (o.far - o.near) * zt;
+      const rMax = o.cone ? o.cone[0] + o.cone[1] * depth : o.spread;
+      const r = Math.sqrt(Math.random()) * rMax;
       pos[i * 3] = Math.cos(a) * r;
       pos[i * 3 + 1] = Math.sin(a) * r;
-      pos[i * 3 + 2] = -(o.near + (o.far - o.near) * zt);
+      pos[i * 3 + 2] = -depth;
       size[i] = o.size[0] + Math.pow(Math.random(), 2.2) * (o.size[1] - o.size[0]);
       seed[i] = Math.random();
       const roll = Math.random();

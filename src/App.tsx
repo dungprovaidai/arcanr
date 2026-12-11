@@ -68,20 +68,15 @@ export default function App() {
           </p>
         </section>
 
-        <div className="index-mark" data-index>
-          {c.index}
-        </div>
-
         <div className="hint-wrap" data-hint-wrap>
           <div className="hint" data-hint>
-            <span>Scroll</span>
             <span className="line" />
           </div>
         </div>
       </div>
 
       {/* The scroll runway: the only thing that actually scrolls. */}
-      <div ref={runwayRef} style={{ height: "700vh" }} aria-hidden="true" />
+      <div ref={runwayRef} style={{ height: "650vh" }} aria-hidden="true" />
     </>
   );
 }

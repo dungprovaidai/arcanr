@@ -1,84 +1,115 @@
 import * as THREE from "three";
 import type { Dimension, FrameContext } from "../../engine/types";
 import { CenterSpark, Embers, Halo } from "./Accents";
-import { BEATS, GATE_SCALE, LAYERS, PORTAL_RADIUS, headLocal } from "./config";
+import { BEATS, GATE_SCALE, LAYERS, PORTAL_RADIUS, headLocal, type MandalaEl } from "./config";
+import { Fractures } from "./Fractures";
+import { Gimbals } from "./Gimbals";
 import { MandalaLayer } from "./MandalaLayer";
 import { Portal } from "./Portal";
+import { Tunnel } from "./Tunnel";
 
+const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
 const smooth = (a: number, b: number, x: number) => {
-  const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+  const t = clamp01((x - a) / (b - a));
   return t * t * (3 - 2 * t);
 };
 const rand = (a: number, b: number) => a + Math.random() * (b - a);
 
 /**
- * Dimension 0 — the sanctum gate. A procedural sigil draws itself around a
- * dormant disc which then ignites into a window onto the cosmos beyond.
+ * Dimension 0 — the sanctum gate. One spark scribes the first ring, then divides
+ * into tracers that construct the rest of the sigil; energy accumulates, space
+ * fractures and the disc ruptures open into a window onto the cosmos beyond.
  */
 export class ArcaneGate implements Dimension {
   readonly id = "gate";
   readonly group = new THREE.Group();
+  /** Everything that tilts with the pointer (real 3D parallax between layers). */
+  private readonly tilt = new THREE.Group();
 
   private readonly layers = LAYERS.map((c) => new MandalaLayer(c));
   private readonly portal = new Portal();
+  private readonly tunnel = new Tunnel();
+  private readonly fractures = new Fractures();
+  private readonly gimbals = new Gimbals();
   private readonly halo = new Halo();
   private readonly spark = new CenterSpark();
-  private readonly embers = new Embers();
+  private readonly embers = new Embers(700);
   private readonly acc = new Map<object, number>();
+  private readonly started = new Set<MandalaEl>();
   private readonly tmp = new THREE.Vector3();
   private burst = false;
+  private splitBurst = false;
   private ambientAcc = 0;
+  private gatherAcc = 0;
 
   constructor() {
-    this.group.add(this.halo.mesh, this.portal.mesh);
-    this.layers.forEach((l) => this.group.add(l.mesh));
-    this.group.add(this.embers.points, this.spark.mesh);
+    this.tilt.add(this.halo.mesh, this.tunnel.mesh, this.portal.mask, this.portal.rim, this.fractures.mesh);
+    this.layers.forEach((l) => this.tilt.add(l.mesh));
+    this.tilt.add(this.gimbals.group, this.embers.points);
+    this.group.add(this.tilt, this.spark.mesh);
   }
 
   update(ctx: FrameContext) {
-    const { time, dt, state, sparks, pixelRatio } = ctx;
+    const { time, dt, state, sparks, pixelRatio, camZ, mouse } = ctx;
     const clock = state.clock;
+    this.group.visible = camZ > 0.05;
+    if (!this.group.visible) return;
 
-    this.layers.forEach((l) => l.update(time, dt, state));
+    // ── tilt: the whole sigil turns slightly toward the pointer, so layers separate in depth ──
+    const k = smooth(0.8, 7, camZ) * (0.3 + 0.7 * smooth(2.5, 5.7, clock));
+    this.tilt.rotation.set(
+      -mouse.y * 0.16 * k + Math.sin(time * 0.21) * 0.022 * k,
+      mouse.x * 0.22 * k + Math.cos(time * 0.17) * 0.028 * k,
+      0,
+    );
+    this.group.updateMatrixWorld(true);
+
+    this.layers.forEach((l) => l.update(time, dt, state, camZ));
 
     // ── portal & ambience ──
-    const swirl = smooth(1.4, 5.0, ctx.camZ);
-    this.portal.update(time, state.portalOpen, state.expand, swirl, state.pulse, state.pulseAmp);
-    const haloI = (smooth(3.0, 9.5, clock) * 0.7 + state.portalOpen * 0.6) * state.energy * state.introGlow;
+    const swirl = smooth(1.4, 5.0, camZ);
+    this.portal.update(time, state.portalOpen, state.expand, swirl, state.pulse, state.pulseAmp, state.gather);
+    this.fractures.update(time, state.crack, state.portalOpen, state.expand, camZ, state.energy);
+    this.tunnel.update(time, state.portalOpen, camZ > 0.6);
+    const haloI =
+      (smooth(1.8, 4.3, clock) * 0.7 + state.portalOpen * 0.6) * state.energy * state.introGlow * (1 + state.gather * 0.6);
     this.halo.update(time, haloI);
-    this.embers.update(time, dt, state.spin, smooth(4.0, 11.0, clock), pixelRatio);
+    this.embers.update(time, dt, 1 + state.spinAngle * 0.4, smooth(2.0, 4.6, clock), pixelRatio);
+    const gimI = smooth(3.0, 4.8, clock) * 0.55 * state.energy * state.introGlow * smooth(1.2, 6, camZ);
+    this.gimbals.update(dt, gimI, pixelRatio, (x, y, z) => {
+      sparks.emit(x, y, z, rand(-0.3, 0.3), rand(-0.3, 0.3), rand(-0.2, 0.3), rand(0.6, 1.3), rand(1.2, 2.4));
+    });
 
-    // ── the first spark: appears, flickers, travels to the start of the first ring ──
     this.updateSpark(ctx);
 
-    // ── drawing-head sparks ──
-    if (!state.introDone || clock < BEATS.circleEnd + 0.2) this.emitHeads(ctx);
+    if (clock < BEATS.circleEnd + 0.3) this.emitHeads(ctx);
+    this.emitGather(ctx);
 
-    // ── portal ignition burst ──
-    if (!this.burst && state.portalOpen > 0.04) {
+    // ── rupture burst ──
+    if (!this.burst && state.portalOpen > 0.03) {
       this.burst = true;
-      for (let i = 0; i < 360; i++) {
+      for (let i = 0; i < 320; i++) {
         const a = Math.random() * Math.PI * 2;
-        const r = GATE_SCALE * PORTAL_RADIUS * rand(0.96, 1.04);
-        const sp = rand(0.5, 3.4);
+        const r = GATE_SCALE * PORTAL_RADIUS * rand(0.9, 1.06);
+        const sp = rand(0.6, 4.2);
         sparks.emit(
-          Math.cos(a) * r, Math.sin(a) * r, 0.08,
-          Math.cos(a) * sp, Math.sin(a) * sp, rand(0.2, 2.8),
-          rand(0.9, 2.4), rand(2, 5.5),
+          Math.cos(a) * r * 0.4, Math.sin(a) * r * 0.4, 0.08,
+          Math.cos(a) * sp * 1.4, Math.sin(a) * sp * 1.4, rand(0.2, 2.8),
+          rand(0.8, 2.2), rand(2, 5.5),
         );
       }
     }
 
     // ── ambient motes shed by the rings, intensified by scroll velocity ──
-    if (state.introDone && ctx.camZ > 0.3) {
-      this.ambientAcc += dt * (9 + Math.min(ctx.scrollVelocity * 520, 170));
+    if (state.introDone && camZ > 0.5) {
+      this.ambientAcc += dt * (8 + Math.min(ctx.scrollVelocity * 520, 150));
       while (this.ambientAcc >= 1) {
         this.ambientAcc -= 1;
         const rr = [0.47, 0.665, 0.8, 0.9, 0.975][Math.floor(Math.random() * 5)] * GATE_SCALE;
         const a = Math.random() * Math.PI * 2;
         const tang = rand(-0.5, 0.5);
         sparks.emit(
-          Math.cos(a) * rr, Math.sin(a) * rr, rand(0.1, 0.55),
+          Math.cos(a) * rr, Math.sin(a) * rr, rand(0.1, 1.5),
           -Math.sin(a) * tang + Math.cos(a) * rand(0, 0.5), Math.cos(a) * tang + Math.sin(a) * rand(0, 0.5), rand(0.2, 1.6),
           rand(0.8, 2.0), rand(1.4, 3.4),
         );
@@ -86,80 +117,152 @@ export class ArcaneGate implements Dimension {
     }
   }
 
-  private updateSpark(ctx: FrameContext) {
-    const clock = ctx.state.clock;
-    const { sparkIn, sparkTravel, circleStart } = BEATS;
-    const travelT0 = sparkIn + sparkTravel - 0.7;
-    let intensity = 0;
-    let size = 0.5;
-    if (clock > sparkIn) {
-      const appear = smooth(sparkIn, sparkIn + 0.9, clock);
-      const fadeOut = 1 - smooth(circleStart + 0.05, circleStart + 0.4, clock);
-      intensity = appear * fadeOut;
-      size = 0.35 + 0.55 * appear + 0.25 * smooth(travelT0, circleStart, clock);
-    }
-    // path: centre → start (top) of the first ring in world space
-    const first = this.layers[0];
-    const el = first.cfg.els[0];
-    const [lx, ly] = headLocal(el, 0);
-    this.tmp.set(lx, ly, 0);
-    first.mesh.localToWorld(this.tmp);
-    const t = smooth(travelT0, circleStart - 0.05, clock);
-    const e = t * t * (3 - 2 * t);
-    const x = this.tmp.x * e;
-    const y = this.tmp.y * e;
-    const z = 0.12;
-    this.spark.mesh.position.set(x, y, z);
-    this.spark.update(ctx.time, intensity * (1.1 + 0.4 * Math.sin(ctx.time * 9)), size);
+  /** World-space head of an element's drawing. */
+  private headWorld(layerIdx: number, el: MandalaEl, pr: number, out: THREE.Vector3) {
+    const [lx, ly] = headLocal(el, pr);
+    out.set(lx, ly, 0);
+    this.layers[layerIdx].mesh.localToWorld(out);
+    return out;
+  }
 
-    // shed sparks while travelling / pulsing
-    if (clock > sparkIn + 0.3 && clock < circleStart && !ctx.state.introDone) {
-      const moving = t > 0 && t < 1;
-      const n = moving ? 3 : 1;
-      for (let i = 0; i < n; i++) {
-        if (Math.random() < ctx.dt * (moving ? 90 : 38)) {
+  /**
+   * The first spark: kindles at the centre, flickers, travels to the top of the
+   * first ring and *is* the drawing head while that ring is scribed. After the
+   * ring closes it divides into tracers; later the same light gathers at the
+   * core as the energy that tears the portal open.
+   */
+  private updateSpark(ctx: FrameContext) {
+    const { state, sparks, dt, time } = ctx;
+    const clock = state.clock;
+    const { sparkIn, sparkTravelFrom, circleStart, splitAt, portalStart } = BEATS;
+    const el = LAYERS[0].els[0];
+
+    let x = 0, y = 0, z = 0.12;
+    let I = 0;
+    let size = 0.5;
+    let shedding = 0;
+
+    const appear = smooth(sparkIn, sparkIn + 0.5, clock);
+    const carry = appear * (1 - smooth(splitAt, splitAt + 0.3, clock));
+    if (carry > 0.001) {
+      if (clock < circleStart) {
+        const t = smooth(sparkTravelFrom, circleStart, clock);
+        this.headWorld(0, el, 0, this.tmp);
+        x = this.tmp.x * t; y = this.tmp.y * t; z = 0.12 + (this.tmp.z - 0.12) * t;
+        shedding = t > 0 && t < 1 ? 3 : 1;
+      } else {
+        const pr = clamp01((clock - el.t0) / (el.t1 - el.t0));
+        this.headWorld(0, el, pr, this.tmp);
+        x = this.tmp.x; y = this.tmp.y; z = this.tmp.z;
+        shedding = 2;
+      }
+      I = carry * (1.1 + 0.4 * Math.sin(time * 9));
+      size = 0.4 + 0.55 * appear;
+    }
+
+    // the divide: the spark bursts into the tracers that build the rest
+    if (!this.splitBurst && clock >= splitAt) {
+      this.splitBurst = true;
+      this.headWorld(0, el, 1, this.tmp);
+      for (let i = 0; i < 70; i++) {
+        const a = Math.random() * Math.PI * 2;
+        const sp = rand(0.4, 2.6);
+        sparks.emit(this.tmp.x, this.tmp.y, this.tmp.z, Math.cos(a) * sp, Math.sin(a) * sp, rand(0, 0.8), rand(0.6, 1.4), rand(1.8, 4));
+      }
+    }
+
+    // gathering at the core
+    const g = state.gather;
+    if (g > 0.001) {
+      const collapse = 1 - smooth(portalStart, portalStart + 0.45, clock);
+      const gi = g * g * 2.0 * collapse * (1 + 0.18 * Math.sin(time * 31));
+      if (gi > I) {
+        x = 0; y = 0; z = 0.12;
+        I = gi;
+        size = 0.6 + 1.7 * g * (0.4 + 0.6 * collapse);
+        shedding = 0;
+      }
+    }
+    this.spark.mesh.position.set(x, y, z);
+    this.spark.update(time, I, size);
+
+    if (shedding && !state.introDone) {
+      for (let i = 0; i < shedding; i++) {
+        if (Math.random() < dt * 40) {
           const a = Math.random() * Math.PI * 2;
-          const sp = rand(0.15, 0.7);
-          ctx.sparks.emit(x, y, z, Math.cos(a) * sp, Math.sin(a) * sp, rand(0, 0.5), rand(0.5, 1.3), rand(1.4, 3));
+          const sp = rand(0.15, 0.8);
+          sparks.emit(x, y, z, Math.cos(a) * sp, Math.sin(a) * sp, rand(0, 0.5), rand(0.5, 1.3), rand(1.4, 3));
         }
       }
+    }
+  }
+
+  /** Light streams inward from the rings and is swallowed by the core. */
+  private emitGather(ctx: FrameContext) {
+    const { state, dt, sparks } = ctx;
+    const g = state.gather;
+    if (g < 0.01 || state.clock > BEATS.portalStart + 0.1) return;
+    this.gatherAcc += dt * (40 + 340 * g * g);
+    while (this.gatherAcc >= 1) {
+      this.gatherAcc -= 1;
+      const a = Math.random() * Math.PI * 2;
+      const dist = rand(1.1, 3.7);
+      const px = Math.cos(a) * dist;
+      const py = Math.sin(a) * dist;
+      const v = 2.1 * dist * rand(0.85, 1.1);
+      const sw = rand(0.2, 0.9) * dist * 0.3;
+      sparks.emit(
+        px, py, rand(0.05, 1.5),
+        -Math.cos(a) * v - Math.sin(a) * sw, -Math.sin(a) * v + Math.cos(a) * sw, rand(-0.3, 0.1),
+        0.9, rand(1.8, 4.2),
+      );
     }
   }
 
   private emitHeads(ctx: FrameContext) {
     const { state, dt, sparks } = ctx;
     const clock = state.clock;
-    for (const layer of this.layers) {
+    this.layers.forEach((layer, li) => {
       for (const el of layer.cfg.els) {
         const pr = (clock - el.t0) / (el.t1 - el.t0);
         if (pr <= 0 || pr >= 1) continue;
-        let a = (this.acc.get(el) ?? 0) + dt * 120;
+        this.headWorld(li, el, pr, this.tmp);
+        // a tracer is born: small flare where it starts to scribe
+        if (!this.started.has(el)) {
+          this.started.add(el);
+          for (let i = 0; i < 16; i++) {
+            const ang = Math.random() * Math.PI * 2;
+            const sp = rand(0.3, 1.6);
+            sparks.emit(this.tmp.x, this.tmp.y, this.tmp.z, Math.cos(ang) * sp, Math.sin(ang) * sp, rand(0, 0.6), rand(0.5, 1.2), rand(1.6, 3.4));
+          }
+        }
+        let a = (this.acc.get(el) ?? 0) + dt * 90;
         const n = Math.floor(a);
         a -= n;
         this.acc.set(el, a);
         if (n <= 0) continue;
-        const [lx, ly] = headLocal(el, pr);
-        this.tmp.set(lx, ly, 0);
-        layer.mesh.localToWorld(this.tmp);
+        const ox = this.tmp.x, oy = this.tmp.y;
+        const len = Math.hypot(ox, oy) || 1;
         for (let i = 0; i < n; i++) {
           const ang = Math.random() * Math.PI * 2;
           const sp = rand(0.12, 1.05);
           const out = rand(0.0, 0.4);
-          const ox = this.tmp.x, oy = this.tmp.y;
-          const len = Math.hypot(ox, oy) || 1;
           sparks.emit(
-            this.tmp.x, this.tmp.y, this.tmp.z,
+            ox, oy, this.tmp.z,
             Math.cos(ang) * sp + (ox / len) * out, Math.sin(ang) * sp + (oy / len) * out, rand(0.0, 0.7),
-            rand(0.6, 1.7), rand(1.4, 3.6),
+            rand(0.6, 1.5), rand(1.4, 3.4),
           );
         }
       }
-    }
+    });
   }
 
   dispose() {
     this.layers.forEach((l) => l.dispose());
     this.portal.dispose();
+    this.tunnel.dispose();
+    this.fractures.dispose();
+    this.gimbals.dispose();
     this.halo.dispose();
     this.spark.dispose();
     this.embers.dispose();

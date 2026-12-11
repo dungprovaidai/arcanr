@@ -60,6 +60,9 @@ export class SparkSystem {
   readonly points: THREE.Points;
   private readonly material: THREE.ShaderMaterial;
   private head = 0;
+  private dirtyFrom = Infinity;
+  private dirtyTo = -1;
+  private wrapped = false;
   private time = 0;
   private readonly origin: Float32Array;
   private readonly vel: Float32Array;
@@ -105,6 +108,7 @@ export class SparkSystem {
     this.time = time;
     this.material.uniforms.uTime.value = time;
     this.material.uniforms.uPixelRatio.value = pixelRatio;
+    this.flush();
   }
 
   emit(
@@ -127,10 +131,34 @@ export class SparkSystem {
       this.data[i * 4 + 2] = size;
       this.data[i * 4 + 3] = seed;
     }
+    const slot = this.head;
+    this.dirtyFrom = Math.min(this.dirtyFrom, slot);
+    this.dirtyTo = Math.max(this.dirtyTo, slot);
     this.head = (this.head + 1) % MAX;
-    this.geo.attributes.position.needsUpdate = true;
-    this.geo.attributes.aVel.needsUpdate = true;
-    this.geo.attributes.aData.needsUpdate = true;
+    if (this.head === 0) this.wrapped = true;
+  }
+
+  /** Uploads only the particle slots written this frame (not the whole ring buffer). */
+  private flush() {
+    if (this.dirtyTo < 0) return;
+    const full = this.wrapped && this.dirtyFrom <= this.dirtyTo && this.dirtyTo - this.dirtyFrom > MAX * 0.5;
+    const from = full ? 0 : this.dirtyFrom;
+    const to = full ? MAX - 1 : this.dirtyTo;
+    const cnt = (to - from + 1) * TRAIL;
+    const start = from * TRAIL;
+    const attrs: [THREE.BufferAttribute, number][] = [
+      [this.geo.attributes.position as THREE.BufferAttribute, 3],
+      [this.geo.attributes.aVel as THREE.BufferAttribute, 3],
+      [this.geo.attributes.aData as THREE.BufferAttribute, 4],
+    ];
+    for (const [a, size] of attrs) {
+      a.clearUpdateRanges();
+      a.addUpdateRange(start * size, cnt * size);
+      a.needsUpdate = true;
+    }
+    this.dirtyFrom = Infinity;
+    this.dirtyTo = -1;
+    this.wrapped = false;
   }
 
   dispose() {

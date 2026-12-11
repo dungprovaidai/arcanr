@@ -2,10 +2,13 @@ import * as THREE from "three";
 import type { ExperienceState } from "../../engine/types";
 import {
   GATE_SCALE,
+  RUNES,
+  layerOuterRadius,
   type LayerCfg,
   type MandalaEl,
   type PolyEl,
   type RingEl,
+  type RosetteEl,
   type RuneEl,
   type TickEl,
 } from "./config";
@@ -14,7 +17,29 @@ const MAXR = 8;
 const MAXP = 3;
 const MAXT = 2;
 const MAXU = 2;
-const MAXN = 12;
+const MAXS = 1;
+const MAXN = 16;
+const RUNE_W = 1.4; // horizontal stretch of the rune lattice
+
+// rune alphabet → GLSL constant tables
+const MAXSEG = 6;
+const runeTable = (() => {
+  const vals: string[] = [];
+  const counts: number[] = [];
+  const f = (n: number) => n.toFixed(2);
+  for (const g of RUNES) {
+    counts.push(g.length);
+    for (let j = 0; j < MAXSEG; j++) {
+      const s = g[j] ?? [0, 0, 0, 0];
+      vals.push(`vec4(${f(s[0] * RUNE_W)},${f(s[1])},${f(s[2] * RUNE_W)},${f(s[3])})`);
+    }
+  }
+  return `
+const int NG = ${RUNES.length};
+const vec4 RS[${vals.length}] = vec4[${vals.length}](${vals.join(",")});
+const int RN[${counts.length}] = int[${counts.length}](${counts.join(",")});
+`;
+})();
 
 const vert = /* glsl */ `
 varying vec2 vP;
@@ -38,6 +63,7 @@ uniform int uNR;
 uniform int uNP;
 uniform int uNT;
 uniform int uNU;
+uniform int uNS;
 uniform vec4 uRA[${MAXR}];
 uniform vec4 uRB[${MAXR}];
 uniform vec4 uPA[${MAXP}];
@@ -46,21 +72,25 @@ uniform vec4 uTA[${MAXT}];
 uniform vec4 uTB[${MAXT}];
 uniform vec4 uUA[${MAXU}];
 uniform vec4 uUB[${MAXU}];
+uniform vec4 uSA[${MAXS}];
+uniform vec4 uSB[${MAXS}];
 
 const float PI = 3.14159265359;
 const float TAU = 6.28318530718;
 const vec3 GOLD = vec3(1.0, 0.58, 0.14);
 const vec3 HOT = vec3(1.0, 0.90, 0.66);
 
+${runeTable}
+
 float prog(float t0, float t1){ return clamp((uClock - t0) / (t1 - t0), 0.0, 1.0); }
 float settle(float t1, float dur){ return clamp((uClock - t1) / dur, 0.0, 1.0); }
 
 // A thin glowing stroke: crisp core, soft halo, white-hot while freshly drawn.
-void shade(inout vec3 col, float d, float hw, float px, float heat, float inten){
+void shade(inout vec3 col, float d, float hw, float px, float heat, float inten, float haloAmt){
   float h = max(hw, px * 0.85);
   float cover = 1.0 - smoothstep(h - px * 0.75, h + px * 0.75, d);
   cover *= clamp(hw / h, 0.45, 1.0);
-  float halo = exp(-d / (h * 4.0 + px)) * 0.09;
+  float halo = exp(-d / (h * 4.0 + px)) * 0.09 * haloAmt;
   vec3 c = mix(GOLD, HOT, clamp(heat, 0.0, 1.0) * 0.7);
   col += c * (cover * (0.9 + heat * 1.3) + halo * (0.6 + heat * 1.0)) * inten;
 }
@@ -95,30 +125,21 @@ float dotP(vec2 q, vec2 c, float rad, float f){
   return max(length(q - c) - rad * f, 0.0);
 }
 
-// Procedural alien script: strokes on a 3x5 lattice, scribed one after another.
-float glyph0(vec2 g, float id, float seed, float gp, float u){
-  vec2 q = vec2(g.x / (u * 1.5), g.y / u);
+// Designed rune alphabet: strokes are scribed one after another; 'tip' is the pen.
+float glyph0(vec2 g, float id, float seed, float gp, float u, out vec2 tip){
+  vec2 q = g / u;
+  int idx = int(floor(hsh(id, seed, 3.0) * float(NG)));
+  idx = min(idx, NG - 1);
+  int n = RN[idx];
   float d = 1e3;
-  for (int j = 0; j < 6; j++){
-    float f = clamp(gp * 6.0 - float(j), 0.0, 1.0);
+  tip = vec2(1e3);
+  for (int j = 0; j < ${MAXSEG}; j++){
+    if (j >= n) break;
+    float f = clamp(gp * float(n) - float(j), 0.0, 1.0);
     if (f <= 0.0) break;
-    vec2 a;
-    vec2 b;
-    if (j == 0){
-      a = vec2(0.0, -2.0);
-      b = vec2(0.0, 2.0);
-      if (hsh(id, seed, 9.0) < 0.3){ a.y = -1.0; b.y = 1.0; }
-    } else if (j == 5){
-      vec2 c = vec2(floor(hsh(id, seed, 21.0) * 3.0) - 1.0, floor(hsh(id, seed, 22.0) * 2.0) * 3.0 - 1.5);
-      if (hsh(id, seed, 23.0) > 0.45) d = min(d, dotP(q, c, 0.32, f));
-      continue;
-    } else {
-      float fj = float(j);
-      a = vec2(floor(hsh(id, seed, fj * 2.0) * 3.0) - 1.0, floor(hsh(id, seed, fj * 2.0 + 0.5) * 5.0) - 2.0);
-      b = vec2(floor(hsh(id, seed, fj * 2.0 + 1.0) * 3.0) - 1.0, floor(hsh(id, seed, fj * 2.0 + 1.5) * 5.0) - 2.0);
-      if (all(equal(a, b))) b.y = a.y > 0.0 ? a.y - 1.0 : a.y + 1.0;
-    }
-    d = min(d, segP(q, a, b, f));
+    vec4 s = RS[idx * ${MAXSEG} + j];
+    d = min(d, segP(q, s.xy, s.zw, f));
+    tip = mix(s.xy, s.zw, f);
   }
   return d * u;
 }
@@ -167,7 +188,7 @@ vec2 pv(float k, float R, vec4 B){
 void main(){
   vec2 p = vP;
   float r = length(p);
-  if (r > 1.08) discard;
+  if (r > 1.09) discard;
   float px = length(vec2(dFdx(p.x), dFdy(p.x)));
   float ang = atan(p.y, p.x);
   float s = fract((PI * 0.5 - ang) / TAU); // 0 at the top, clockwise
@@ -192,9 +213,14 @@ void main(){
       float cs = fract(s * B.x);
       vis *= smoothstep(0.0, 0.06, cs) * (1.0 - smoothstep(B.y - 0.06, B.y, cs));
     }
+    float st = settle(A.w, 1.0);
     float heat = exp(-max(pr - s, 0.0) * 12.0) * (1.0 - settle(A.w, 1.4));
-    float flow = mix(1.0, 0.72 + 0.28 * sin(s * TAU * 4.0 - uTime * B.w + A.x * 10.0), settle(A.w, 1.0));
-    shade(col, d, A.y, px, heat, B.z * vis * flow);
+    float flow = mix(1.0, 0.8 + 0.2 * sin(s * TAU * 4.0 - uTime * B.w + A.x * 10.0), st);
+    // energy pulses circulate the finished ring: a bright head and a long tail
+    float dir = mod(floor(A.x * 977.0), 2.0) * 2.0 - 1.0;
+    float ph = fract(s * 1.0 - dir * uTime * (0.045 + A.x * 0.03) + A.x * 7.0);
+    float trav = pow(ph, 9.0) * st * (B.x > 0.0 ? 0.0 : 1.0);
+    shade(col, d, A.y, px, heat + trav * 0.9, B.z * vis * flow * (1.0 + trav * 1.7), 1.0);
   }
 
   // ── polygons / star polygons ──
@@ -229,8 +255,44 @@ void main(){
       if (d > 0.06) continue;
       float sp = (kf + h) / n;
       float heat = exp(-max(pr - sp, 0.0) * 10.0) * (1.0 - st);
-      float flow = mix(1.0, 0.75 + 0.25 * sin(sp * TAU * 3.0 - uTime * 1.2), ft);
-      shade(col, d, A.y, px, heat, B.w * flow);
+      float flow = mix(1.0, 0.78 + 0.22 * sin(sp * TAU * 3.0 - uTime * 1.2), ft);
+      shade(col, d, A.y, px, heat, B.w * flow, 1.0);
+    }
+  }
+
+  // ── rosettes: chains of circles, each traced in turn ──
+  for (int i = 0; i < ${MAXS}; i++){
+    if (i >= uNS) break;
+    vec4 A = uSA[i];
+    vec4 B = uSB[i];
+    float pr = prog(A.z, A.w);
+    if (pr <= 0.0) continue;
+    float n = B.x;
+    if (pr < 1.0){
+      float kf = min(floor(pr * n), n - 1.0);
+      float e = pr * n - kf;
+      float a = B.y - TAU * kf / n;
+      float ph = a - e * TAU;
+      vec2 c = A.x * vec2(cos(a), sin(a));
+      head(col, p - (c + A.y * vec2(cos(ph), sin(ph))), pr, B.w);
+    }
+    if (abs(r - A.x) > A.y + 0.06) continue;
+    float st = settle(A.w, 1.4);
+    for (int k = 0; k < ${MAXN}; k++){
+      float kf = float(k);
+      if (kf >= n) break;
+      float e = clamp(pr * n - kf, 0.0, 1.0);
+      if (e <= 0.0) break;
+      float a = B.y - TAU * kf / n;
+      vec2 q = p - A.x * vec2(cos(a), sin(a));
+      float d = abs(length(q) - A.y);
+      if (d > 0.06) continue;
+      float t = fract((a - atan(q.y, q.x)) / TAU);
+      float ee = px * 1.5 / (TAU * A.y);
+      float vis = e >= 1.0 ? 1.0 : 1.0 - smoothstep(e - ee, e, t);
+      float heat = exp(-max(e - t, 0.0) * 12.0) * (1.0 - st);
+      float flow = mix(1.0, 0.8 + 0.2 * sin(kf * 1.7 + t * TAU - uTime * 1.1), st);
+      shade(col, d, B.z, px, heat, B.w * vis * flow, 1.0);
     }
   }
 
@@ -254,7 +316,7 @@ void main(){
     float rr = max(A.x - isMajor * 0.008 - r, r - A.y);
     float d = length(vec2(max(abs(off) - B.y, 0.0), max(rr, 0.0)));
     float heat = exp(-max(pr - s, 0.0) * 14.0) * (1.0 - settle(A.w, 1.2));
-    shade(col, d, 0.0004, px, heat, B.w * vis * (0.55 + 0.45 * isMajor));
+    shade(col, d, 0.0004, px, heat, B.w * vis * (0.55 + 0.45 * isMajor), 0.6);
   }
 
   // ── rune bands ──
@@ -267,7 +329,7 @@ void main(){
     float rm = 0.5 * (A.x + A.y);
     if (pr < 1.0){
       float ha = PI * 0.5 - pr * TAU;
-      head(col, p - rm * vec2(cos(ha), sin(ha)), pr, B.w);
+      head(col, p - rm * vec2(cos(ha), sin(ha)), pr, B.w * 0.8);
     }
     if (r < A.x - 0.012 || r > A.y + 0.012) continue;
     float cnt = B.x;
@@ -277,11 +339,16 @@ void main(){
     if (gp <= 0.0) continue;
     vec2 g = vec2((fract(sc) - 0.5) * TAU * rm / cnt, r - rm);
     float u = (A.y - A.x) / 6.0;
-    float d = B.z < 0.5 ? glyph0(g, c, B.y, gp, u) : glyph1(g, c, B.y, gp, u);
+    vec2 tip = vec2(1e3);
+    float d = B.z < 0.5 ? glyph0(g, c, B.y, gp, u, tip) : glyph1(g, c, B.y, gp, u);
     float done = uClock - (A.z + (c + 1.0) / cnt * (A.w - A.z));
-    float heat = gp < 1.0 ? 1.0 : exp(-max(done, 0.0) * 2.2);
-    float flick = 0.82 + 0.18 * sin(uTime * 1.7 + c * 2.9 + B.y);
-    shade(col, d, u * 0.11, px, heat, B.w * flick);
+    float heat = gp < 1.0 ? 1.0 : exp(-max(done, 0.0) * 2.4);
+    float flick = 0.84 + 0.16 * sin(uTime * 1.7 + c * 2.9 + B.y);
+    shade(col, d, u * 0.1, px, heat, B.w * flick, 0.25);
+    if (gp < 1.0 && B.z < 0.5){
+      float dt = length(g - tip * u);
+      col += vec3(1.0, 0.92, 0.72) * (exp(-dt * 260.0) * 1.2 + 0.00004 / (dt * dt + 0.00003)) * B.w * 0.6;
+    }
   }
 
   // completion shock-wave sweeps over every drawn line
@@ -304,15 +371,18 @@ export class MandalaLayer {
   readonly mesh: THREE.Mesh;
   readonly cfg: LayerCfg;
   private readonly material: THREE.ShaderMaterial;
-  private angle: number;
+  private base: number;
+  private readonly firstStart: number;
 
   constructor(cfg: LayerCfg) {
     this.cfg = cfg;
-    this.angle = cfg.phase;
+    this.base = cfg.phase;
+    this.firstStart = Math.min(...cfg.els.map((e: MandalaEl) => e.t0));
     const rings = cfg.els.filter((e): e is RingEl => e.type === "ring");
     const polys = cfg.els.filter((e): e is PolyEl => e.type === "poly");
     const ticks = cfg.els.filter((e): e is TickEl => e.type === "ticks");
     const runes = cfg.els.filter((e): e is RuneEl => e.type === "runes");
+    const rosettes = cfg.els.filter((e): e is RosetteEl => e.type === "rosette");
 
     this.material = new THREE.ShaderMaterial({
       vertexShader: vert,
@@ -328,6 +398,7 @@ export class MandalaLayer {
         uNP: { value: polys.length },
         uNT: { value: ticks.length },
         uNU: { value: runes.length },
+        uNS: { value: rosettes.length },
         uRA: { value: pad(rings.map((e) => v4(e.r, e.w, e.t0, e.t1)), MAXR) },
         uRB: { value: pad(rings.map((e) => v4(e.dash ?? 0, e.dashFill ?? 0.5, e.i ?? 1.3, e.flow ?? 1.2)), MAXR) },
         uPA: { value: pad(polys.map((e) => v4(e.R, e.w, e.t0, e.t1)), MAXP) },
@@ -336,6 +407,8 @@ export class MandalaLayer {
         uTB: { value: pad(ticks.map((e) => v4(e.count, e.w, e.major, e.i ?? 1.2)), MAXT) },
         uUA: { value: pad(runes.map((e) => v4(e.r0, e.r1, e.t0, e.t1)), MAXU) },
         uUB: { value: pad(runes.map((e) => v4(e.count, e.seed, e.style, e.i ?? 1.3)), MAXU) },
+        uSA: { value: pad(rosettes.map((e) => v4(e.Rc, e.rc, e.t0, e.t1)), MAXS) },
+        uSB: { value: pad(rosettes.map((e) => v4(e.n, e.rot, e.w, e.i ?? 1.2)), MAXS) },
       },
       transparent: true,
       depthWrite: false,
@@ -343,31 +416,35 @@ export class MandalaLayer {
       side: THREE.DoubleSide,
       blending: THREE.AdditiveBlending,
     });
-    this.mesh = new THREE.Mesh(new THREE.PlaneGeometry(2.16, 2.16), this.material);
+
+    // tight annulus instead of a full quad: no fragments are spent on the empty centre
+    const outer = layerOuterRadius(cfg);
+    const inner = cfg.innerMask > 0 ? cfg.innerMask - 0.03 : 0.0001;
+    const seg = 192;
+    this.mesh = new THREE.Mesh(
+      new THREE.RingGeometry(inner, outer / Math.cos(Math.PI / seg), seg, 1),
+      this.material,
+    );
     this.mesh.scale.setScalar(GATE_SCALE);
     this.mesh.position.z = cfg.z;
     this.mesh.renderOrder = 2 + Math.round(cfg.z * 10);
     this.mesh.frustumCulled = false;
-    this.mesh.rotation.z = this.angle;
+    this.mesh.rotation.z = this.base;
   }
 
-  update(time: number, dt: number, state: ExperienceState) {
-    this.angle += this.cfg.spin * dt * state.spin;
-    this.mesh.rotation.z = this.angle;
+  update(time: number, dt: number, state: ExperienceState, camZ: number) {
+    // time-based drift + a scroll-coupled component (reverses when scrolling back)
+    const speedUp = 1 + 2.2 * state.gather * (1 - state.portalOpen);
+    this.base += this.cfg.spin * dt * speedUp;
+    this.mesh.rotation.z = this.base + this.cfg.scrollK * state.spinAngle;
     const u = this.material.uniforms;
     u.uClock.value = state.clock;
     u.uTime.value = time;
-    u.uGlobal.value = 0.8 * state.energy * state.introGlow;
+    u.uGlobal.value = 0.8 * state.energy * state.introGlow * (1 + 0.45 * state.gather);
     u.uPulse.value = state.pulse;
     u.uPulseAmp.value = state.pulseAmp;
-    this.mesh.visible = state.clock > this.firstStart() - 0.2;
+    this.mesh.visible = state.clock > this.firstStart - 0.2 && camZ > this.cfg.z + 0.02;
     this.mesh.updateMatrixWorld();
-  }
-
-  private _first = -1;
-  private firstStart() {
-    if (this._first < 0) this._first = Math.min(...this.cfg.els.map((e: MandalaEl) => e.t0));
-    return this._first;
   }
 
   dispose() {

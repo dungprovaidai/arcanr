@@ -1,101 +1,140 @@
-import gsap from "gsap";
-import { ScrollTrigger } from "gsap/ScrollTrigger";
 import type { ExperienceState } from "./types";
 
-gsap.registerPlugin(ScrollTrigger);
+const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
+const S = (t: number) => {
+  t = clamp01(t);
+  return t * t * (3 - 2 * t);
+};
+const seg = (p: number, start: number, dur: number) => clamp01((p - start) / dur);
+const out3 = (t: number) => 1 - Math.pow(1 - t, 3);
+const out2 = (t: number) => 1 - (1 - t) * (1 - t);
+/** Smooth bump centred on c with half-width w. */
+const bump = (p: number, c: number, w: number) => {
+  const x = clamp01(1 - Math.abs(p - c) / w);
+  return x * x * (3 - 2 * x);
+};
+
+export const CAM_START = 13.4;
+export const CAM_END = -15;
 
 /**
- * Maps scroll progress (0..1) onto the experience state and the copy of the
- * first dimension. It is a single scrubbed GSAP timeline, so scrolling back
- * reverses every effect — camera, portal, light and typography — exactly.
- *
- * Choreography (timeline units = fraction of the scroll runway):
- *   0.00 – 0.30  approach: rings spin up, the portal swells
- *   0.30 – 0.46  threshold: warp, golden flash, camera crosses z = 0
- *   0.46 – 0.86  glide through the cosmos, decelerating
- *   0.62 – 0.97  typography condenses out of the dark
+ * Scroll → experience. Native scroll position gives a target; a critically damped
+ * spring turns it into `progress`; every visual value is then a *pure function*
+ * of `progress`. There is no timeline with its own memory, so scrolling forward
+ * and back always retraces exactly the same frames, and the spring keeps
+ * velocity continuous (no jerks at the start or end of a gesture).
  */
-export function createScrollDirector(
-  state: ExperienceState,
-  overlay: HTMLElement,
-  runway: HTMLElement,
-) {
-  const q = (s: string) => overlay.querySelectorAll<HTMLElement>(s);
+export function createScrollDirector(state: ExperienceState, overlay: HTMLElement, runway: HTMLElement) {
+  const q = (s: string) => Array.from(overlay.querySelectorAll<HTMLElement>(s));
   const eyebrow = q("[data-eyebrow]");
   const rule = q("[data-rule]");
   const chars = q("[data-char]");
   const words = q("[data-w]");
-  const index = q("[data-index]");
   const hint = q("[data-hint-wrap]");
 
-  const tl = gsap.timeline({
-    defaults: { ease: "none" },
-    scrollTrigger: {
-      trigger: runway,
-      start: "top top",
-      end: "bottom bottom",
-      scrub: 1.3,
-    },
-  });
+  let x = 0; // smoothed progress
+  let v = 0; // spring velocity
+  let target = 0;
+  let maxScroll = 1;
+  const omega = 6.2;
 
-  // camera: one long power2.inOut dolly, so the crossing happens at peak speed
-  tl.to(state, { camZ: -14, duration: 0.86, ease: "power2.inOut" }, 0);
+  const measure = () => {
+    maxScroll = Math.max(1, runway.offsetHeight - window.innerHeight);
+  };
+  measure();
+  window.addEventListener("resize", measure);
 
-  // rings accelerate, portal swells to swallow the sigil
-  tl.to(state, { spin: 7, duration: 0.42, ease: "power2.in" }, 0);
-  tl.to(state, { spin: 1.5, duration: 0.3, ease: "power2.out" }, 0.42);
-  tl.to(state, { expand: 2.15, duration: 0.4, ease: "power2.inOut" }, 0);
+  // cache last written values so settled text costs nothing
+  const last = new Map<HTMLElement, number>();
+  const write = (el: HTMLElement, t: number, fn: (e: HTMLElement, t: number) => void) => {
+    if (Math.abs((last.get(el) ?? -1) - t) < 0.0015) return;
+    last.set(el, t);
+    fn(el, t);
+  };
 
-  // lighting & post
-  tl.to(state, { energy: 1.12, duration: 0.34, ease: "power2.in" }, 0);
-  tl.to(state, { bloom: 0.75, duration: 0.3, ease: "power2.in" }, 0.1);
-  tl.to(state, { bloom: 0.4, duration: 0.3, ease: "power2.out" }, 0.4);
-  tl.to(state, { warp: 1, duration: 0.14, ease: "power2.in" }, 0.28);
-  tl.to(state, { warp: 0, duration: 0.24, ease: "power3.out" }, 0.42);
-  tl.to(state, { flash: 0.5, duration: 0.06, ease: "power2.in" }, 0.355);
-  tl.to(state, { flash: 0, duration: 0.1, ease: "power2.out" }, 0.415);
+  const evaluate = (p: number) => {
+    const s = state;
+    s.progress = p;
+    const u = clamp01(p / 0.86);
+    // slow start, peak speed exactly while crossing, long deceleration afterwards
+    const e = S(u) * 0.88 + u * 0.12;
+    s.camZ = CAM_START + (CAM_END - CAM_START) * e;
 
-  // hint fades at the very first scroll
-  tl.to(hint, { opacity: 0, duration: 0.035 }, 0);
+    s.spinAngle = 3.4 * S(p / 0.5) + 0.8 * p;
+    s.expand = 1 + 0.22 * S(p / 0.42);
+    s.energy = 1 + 0.14 * bump(p, 0.22, 0.22);
+    s.bloom = 0.4 + 0.42 * bump(p, 0.3, 0.2);
+    s.warp = 0.8 * bump(p, 0.4, 0.12);
+    s.flash = 0.2 * bump(p, 0.41, 0.045);
+    s.fovKick = 13 * bump(p, 0.4, 0.15);
+    s.roll = 0.07 * S(p / 0.4) - 0.07 * S((p - 0.4) / 0.32);
 
-  // typography
-  tl.fromTo(
-    eyebrow,
-    { opacity: 0, letterSpacing: "1.1em", filter: "blur(10px)" },
-    { opacity: 1, letterSpacing: "0.55em", filter: "blur(0px)", duration: 0.16, ease: "power2.out" },
-    0.62,
-  );
-  tl.fromTo(
-    rule,
-    { opacity: 0, scaleX: 0 },
-    { opacity: 1, scaleX: 1, duration: 0.14, ease: "power2.out" },
-    0.68,
-  );
-  tl.fromTo(
-    chars,
-    { opacity: 0, y: 38, scale: 1.12, filter: "blur(18px)" },
-    {
-      opacity: 1, y: 0, scale: 1, filter: "blur(0px)",
-      duration: 0.12, stagger: 0.012, ease: "power3.out",
-    },
-    0.7,
-  );
-  tl.fromTo(
-    words,
-    { opacity: 0, y: 14, filter: "blur(8px)" },
-    { opacity: 1, y: 0, filter: "blur(0px)", duration: 0.08, stagger: 0.006, ease: "power2.out" },
-    0.84,
-  );
-  tl.fromTo(index, { opacity: 0 }, { opacity: 1, duration: 0.06 }, 0.93);
+    // typography condenses out of the dark in the new dimension
+    eyebrow.forEach((el) =>
+      write(el, seg(p, 0.62, 0.16), (n, t) => {
+        const k = out2(t);
+        n.style.opacity = String(k);
+        n.style.letterSpacing = `${1.1 - 0.55 * k}em`;
+        n.style.filter = t >= 1 ? "none" : `blur(${(1 - k) * 10}px)`;
+      }),
+    );
+    rule.forEach((el) =>
+      write(el, seg(p, 0.68, 0.14), (n, t) => {
+        const k = out2(t);
+        n.style.opacity = String(k);
+        n.style.transform = `scaleX(${k})`;
+      }),
+    );
+    chars.forEach((el, i) =>
+      write(el, seg(p, 0.7 + i * 0.012, 0.12), (n, t) => {
+        const k = out3(t);
+        n.style.opacity = String(k);
+        n.style.transform = t >= 1 ? "none" : `translateY(${(1 - k) * 38}px) scale(${1 + (1 - k) * 0.12})`;
+        n.style.filter = t >= 1 ? "none" : `blur(${(1 - k) * 18}px)`;
+      }),
+    );
+    words.forEach((el, i) =>
+      write(el, seg(p, 0.84 + i * 0.006, 0.08), (n, t) => {
+        const k = out2(t);
+        n.style.opacity = String(k);
+        n.style.transform = t >= 1 ? "none" : `translateY(${(1 - k) * 14}px)`;
+        n.style.filter = t >= 1 ? "none" : `blur(${(1 - k) * 8}px)`;
+      }),
+    );
+    const hintAlpha = s.hint * (1 - S(p / 0.04));
+    hint.forEach((el) => write(el, hintAlpha, (n, t) => (n.style.opacity = String(t))));
+  };
 
-  // make sure the timeline spans exactly 0 → 1 and exposes raw progress
-  tl.to(state, { progress: 1, duration: 1 }, 0);
+  evaluate(0);
 
   return {
-    refresh: () => ScrollTrigger.refresh(),
-    kill: () => {
-      tl.scrollTrigger?.kill();
-      tl.kill();
+    /** Advance the spring; call once per frame. */
+    update(dt: number) {
+      target = clamp01(window.scrollY / maxScroll);
+      const h = 1 / 120;
+      let rem = Math.min(dt, 0.1);
+      while (rem > 1e-5) {
+        const step = Math.min(h, rem);
+        rem -= step;
+        const a = omega * omega * (target - x) - 2 * omega * v;
+        v += a * step;
+        x += v * step;
+      }
+      x = clamp01(x);
+      if (Math.abs(target - x) < 1e-5 && Math.abs(v) < 1e-4) {
+        x = target;
+        v = 0;
+      }
+      evaluate(x);
+    },
+    /** Jump without easing (debugging / deep links). */
+    snap(p: number) {
+      x = target = clamp01(p);
+      v = 0;
+      evaluate(x);
+    },
+    kill() {
+      window.removeEventListener("resize", measure);
     },
   };
 }
